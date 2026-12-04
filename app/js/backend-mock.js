@@ -21,6 +21,10 @@ const seed = () => [
     attributes: {} },
   { id: 'media_player.tv_philips', name: 'TV Philips 55OLED809', domain: 'media_player', state: 'off', room: 'Salon',
     attributes: { volume_level: 0.25, is_volume_muted: false } },
+  { id: 'light.tv_philips_ambilight', name: 'TV Philips Ambilight', domain: 'light', state: 'off', room: 'Salon',
+    platform: 'philips_js',
+    attributes: { brightness: 200, rgb_color: [110, 90, 255], supported_color_modes: ['hs'],
+      effect_list: ['Mode: lounge', 'Mode: internal', 'Mode: manual', 'Mode: expert'], effect: 'Mode: internal' } },
   { id: 'scene.soiree_film', name: 'Soirée film', domain: 'scene', state: 'unknown', room: null, attributes: {} },
   { id: 'script.bonne_nuit', name: 'Bonne nuit', domain: 'script', state: 'off', room: null, attributes: {} },
   { id: 'remote.tv_philips', name: 'Télécommande TV Philips', domain: 'remote', state: 'off', room: 'Salon',
@@ -68,6 +72,7 @@ export class MockBackend {
       e.state = 'on';
       if (data.brightness_pct != null) e.attributes.brightness = Math.round(data.brightness_pct * 2.55);
       if (data.rgb_color) e.attributes.rgb_color = data.rgb_color;
+      if (data.effect) e.attributes.effect = data.effect;
       if (data.color_temp_kelvin) e.attributes.rgb_color = kelvinToRgb(data.color_temp_kelvin);
     }
 

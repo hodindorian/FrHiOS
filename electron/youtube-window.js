@@ -8,12 +8,15 @@
 // Disponible seulement quand l'application tourne sous sway (variable SWAYSOCK). Sinon (développement
 // sur votre PC), main.js garde la vue YouTube intégrée.
 //
+// Publicités : uBlock Origin Lite (voir ublock.js) et notre complément youtube-clean/ sont chargés dans ce Chromium.
+//
 // Frappe au clavier à l'écran : `wtype` (protocole « virtual keyboard » de Wayland) envoie les
 // caractères à la fenêtre qui a le focus ; on lui redonne le focus avant chaque frappe.
 
 const { spawn, execFile } = require('node:child_process');
 const path = require('node:path');
 const os = require('node:os');
+const { Ublock } = require('./ublock');
 
 const START_URL = 'https://www.youtube.com/';
 // Identifiants de fenêtre vus par sway (vérifiés sur l'appareil) :
@@ -46,6 +49,7 @@ class YoutubeWindow {
     this.hidden = true;     // la fenêtre est dans le « scratchpad » de sway (cachée)
     this.rect = null;
     this.token = 0;         // invalide les boucles d'attente d'une demande précédente
+    this.ublock = new Ublock();
   }
 
   static available() {
@@ -66,6 +70,12 @@ class YoutubeWindow {
       '--accept-lang=fr-FR,fr',
       `--app=${START_URL}`,
     ];
+    // Bloqueur de pubs : version déjà téléchargée (la toute première fois, il n'y en a pas encore :
+    // elle sera là au lancement suivant de Chromium, par exemple avec le bouton « Accueil »)
+    // + notre complément youtube-clean (pubs de l'accueil et pubs vidéo qui passeraient quand même)
+    const exts = [this.ublock.prepare(), path.join(__dirname, 'youtube-clean')].filter(Boolean);
+    args.unshift(`--load-extension=${exts.join(',')}`);
+    this.ublock.refresh();
     // Rendu logiciel (machine virtuelle) : même consigne que pour l'interface
     if ((process.env.FRHIOS_FLAGS || '').includes('--disable-gpu')) args.push('--disable-gpu');
 

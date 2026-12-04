@@ -85,10 +85,16 @@ const byId = (id) => entities.find((e) => e.id === id);
 // Une tuile par appareil. Home Assistant crée souvent plusieurs entités par appareil (prise Tapo :
 // l'interrupteur, sa LED, l'arrêt automatique, les mises à jour…) : on ne garde que la principale.
 //  - entités marquées « réglage » / « diagnostic » / masquées dans HA : jamais affichées
-//  - par appareil : un seul lecteur (télé) et ses lumières (ampoule, Ambilight) ; s'il n'y en a pas,
+//  - par appareil : un seul lecteur (télé) et ses lumières (ampoule) ; s'il n'y en a pas,
 //    l'interrupteur qui porte le nom de l'appareil (la prise elle-même)
 // Réglages › « Tout afficher » montre tout, pour comprendre ce que HA a créé.
 const CONTROL = ['light', 'switch', 'media_player'];
+
+// Les LEDs Ambilight de la télé (intégration Philips TV) : réglées depuis la page Télévision,
+// pas dans la liste des appareils.
+const isAmbilight = (e) => e.domain === 'light'
+  && (e.platform === 'philips_js' || /ambilight/i.test(`${e.id} ${e.name}`));
+const ambilight = () => entities.find(isAmbilight);
 
 function primaryOf(group) {
   const lightsIn = group.filter((e) => e.domain === 'light');
@@ -106,7 +112,7 @@ function controllable() {
   const out = [];
   const byDevice = new Map();
   for (const e of list) {
-    if (e.secondary) continue;
+    if (e.secondary || isAmbilight(e)) continue;
     if (!e.device) { out.push(e); continue; }
     if (!byDevice.has(e.device)) byDevice.set(e.device, []);
     byDevice.get(e.device).push(e);
@@ -286,7 +292,40 @@ function tvView() {
           ${TV_APPS.map(([n, u]) => `<button class="key" data-action="tv-app" data-url="${esc(u)}">${esc(n)}</button>`).join('')}
         </div>
       </div>
+
+      ${ambilightCard()}
     </div>`;
+}
+
+// Ambilight : marche/arrêt, luminosité, couleur et modes (« Mode: lounge »… fournis par la télé)
+function ambilightCard() {
+  const a = ambilight();
+  if (!a) return '';
+  const off = isUnavailable(a);
+  const on = isOn(a);
+  const effects = a.attributes.effect_list || [];
+  const dis = off ? 'disabled' : '';
+  return `
+      <div class="card ambilight">
+        <h3>Ambilight</h3>
+        <div class="row">
+          <button class="btn ${on ? '' : 'primary'}" data-action="toggle" data-id="${esc(a.id)}" ${dis}>${on ? 'Éteindre' : 'Allumer'}</button>
+        </div>
+        <p class="hint">${off ? 'Indisponible : télé éteinte ou hors de portée du réseau.' : on ? 'Allumé' : 'Éteint'}</p>
+        ${!off && hasBrightness(a) ? `
+          <div class="field-label"><span>Luminosité</span><span data-val="amb-bright">${brightnessPct(a)} %</span></div>
+          <input type="range" class="light-bright" min="1" max="100" value="${brightnessPct(a)}" data-id="${esc(a.id)}" data-label="amb-bright">` : ''}
+        ${!off && hasColor(a) ? `
+          <div class="field-label"><span>Couleur</span></div>
+          <div class="swatches">
+            ${PALETTE.map((c) => `<button class="swatch" style="--c:rgb(${c})" data-action="light-color" data-id="${esc(a.id)}" data-rgb="${c}" aria-label="Couleur"></button>`).join('')}
+          </div>` : ''}
+        ${!off && effects.length ? `
+          <div class="field-label"><span>Mode</span></div>
+          <div class="apps">
+            ${effects.map((fx) => `<button class="key ${fx === a.attributes.effect ? 'active' : ''}" data-action="light-effect" data-id="${esc(a.id)}" data-effect="${esc(fx)}">${esc(fx.replace(/^Mode:\s*/i, ''))}</button>`).join('')}
+          </div>` : ''}
+      </div>`;
 }
 
 let showHaPassword = false;
@@ -596,7 +635,9 @@ const ACTIONS = {
   'close-sheet': () => closeSheet(),
 
   'all-off': () => {
-    [...lights(), ...switches()].filter(isOn).forEach((e) => call(e.domain, 'turn_off', e.id));
+    const amb = ambilight();
+    [...lights(), ...switches(), ...(amb && !lights().includes(amb) ? [amb] : [])]
+      .filter(isOn).forEach((e) => call(e.domain, 'turn_off', e.id));
     toast('Lumières et prises éteintes');
   },
 
@@ -615,6 +656,7 @@ const ACTIONS = {
   },
 
   'light-color': (el) => call('light', 'turn_on', el.dataset.id, { rgb_color: rgbFrom(el.dataset.rgb) }),
+  'light-effect': (el) => call('light', 'turn_on', el.dataset.id, { effect: el.dataset.effect }),
   'light-temp': (el) => call('light', 'turn_on', el.dataset.id, { color_temp_kelvin: Number(el.dataset.k) }),
 
   'tv-power': async () => {
@@ -709,9 +751,11 @@ function bind() {
   // Curseurs de la fenêtre de détail : on envoie la valeur au fil de l'eau (avec une petite pause)
   let sliderTimer = null;
   document.addEventListener('input', (ev) => {
-    if (ev.target.id !== 'bright') return;
+    const own = ev.target.classList?.contains('light-bright');
+    if (ev.target.id !== 'bright' && !own) return;
     const v = Number(ev.target.value);
-    $('#bright-val').textContent = `${v} %`;
+    const label = own ? $(`[data-val="${ev.target.dataset.label}"]`) : $('#bright-val');
+    if (label) label.textContent = `${v} %`;
     clearTimeout(sliderTimer);
     sliderTimer = setTimeout(() => call('light', 'turn_on', ev.target.dataset.id, { brightness_pct: v }), 120);
   });

@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "FrHiOS – YouTube sans pubs",
+  "description": "Complément de uBlock Origin Lite : masque les pubs de l'accueil, des recherches et des vidéos, saute les pubs vidéo.",
+  "version": "1.0",
+  "content_scripts": [
+    {
+      "matches": ["https://www.youtube.com/*", "https://m.youtube.com/*", "https://music.youtube.com/*"],
+      "css": ["clean.css"],
+      "js": ["clean.js"],
+      "run_at": "document_start"
+    }
+  ]
+}

@@ -15,7 +15,7 @@ export class HABackend {
     this.devices = new Map();    // entity_id -> id de l'appareil (télé : lecteur + télécommande)
     this.deviceNames = new Map(); // id de l'appareil -> nom
     this.deviceMacs = new Map();  // id de l'appareil -> adresse MAC
-    this.meta = new Map();       // entity_id -> { secondary }
+    this.meta = new Map();       // entity_id -> { secondary, platform }
     this.changeCbs = new Set();
     this.statusCbs = new Set();
     this.pending = new Map();
@@ -151,7 +151,7 @@ export class HABackend {
       for (const r of registry) {
         if (r.device_id) this.devices.set(r.entity_id, r.device_id);
         // Entités secondaires d'un appareil (réglages « LED », « Arrêt automatique », diagnostics…)
-        this.meta.set(r.entity_id, { secondary: Boolean(r.entity_category || r.hidden_by || r.disabled_by) });
+        this.meta.set(r.entity_id, { secondary: Boolean(r.entity_category || r.hidden_by || r.disabled_by), platform: r.platform || '' });
         const area = r.area_id || deviceArea.get(r.device_id);
         if (area && areaName.has(area)) this.rooms.set(r.entity_id, areaName.get(area));
       }
@@ -179,6 +179,7 @@ export class HABackend {
       deviceName: (device && this.deviceNames.get(device)) || '',
       mac: (device && this.deviceMacs.get(device)) || '',
       secondary: this.meta.get(id)?.secondary || false,
+      platform: this.meta.get(id)?.platform || '', // intégration HA (philips_js, tplink…)
     };
   }
 

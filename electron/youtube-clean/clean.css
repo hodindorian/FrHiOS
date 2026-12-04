@@ -1,0 +1,47 @@
+/* Pubs de YouTube masquées (complément de uBlock Origin Lite, voir ../ublock.js et clean.js) */
+
+/* Accueil : cartes de pub dans la grille, bannières en haut */
+ytd-rich-item-renderer:has(ytd-ad-slot-renderer),
+ytd-rich-section-renderer:has(ytd-ad-slot-renderer),
+ytd-rich-section-renderer:has(ytd-statement-banner-renderer),
+ytd-rich-section-renderer:has(ytd-brand-video-singleton-renderer),
+ytd-ad-slot-renderer,
+ytd-in-feed-ad-layout-renderer,
+ytd-statement-banner-renderer,
+ytd-banner-promo-renderer,
+ytd-brand-video-singleton-renderer,
+ytd-brand-video-shelf-renderer,
+#masthead-ad,
+
+/* Recherche et suggestions */
+ytd-search-pyv-renderer,
+ytd-promoted-video-renderer,
+ytd-compact-promoted-video-renderer,
+ytd-promoted-sparkles-web-renderer,
+ytd-promoted-sparkles-text-search-renderer,
+ytd-display-ad-renderer,
+ytd-item-section-renderer:has(> #contents > ytd-ad-slot-renderer:only-child),
+
+/* Page d'une vidéo : encarts à côté et sous le lecteur, boutique */
+#player-ads,
+ytd-player-legacy-desktop-watch-ads-renderer,
+ytd-companion-slot-renderer,
+ytd-action-companion-ad-renderer,
+ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-ads"],
+ytd-merch-shelf-renderer,
+
+/* Shorts sponsorisés */
+ytd-reel-video-renderer:has(ytd-ad-slot-renderer),
+
+/* Dans le lecteur : bandeaux et messages de pub */
+.ytp-ad-overlay-container,
+.ytp-ad-overlay-slot,
+.ytp-ad-message-container,
+.ytp-ad-image-overlay,
+
+/* Invitations à YouTube Premium */
+ytd-mealbar-promo-renderer,
+yt-mealbar-promo-renderer,
+tp-yt-paper-dialog:has(yt-mealbar-promo-renderer) {
+  display: none !important;
+}

@@ -244,6 +244,7 @@ input[type=range]::-moz-range-thumb { width: 2.4rem; height: 2.4rem; border-radi
   display: grid; place-items: center; font-weight: 700; font-size: 1.1rem;
 }
 .key:active { background: var(--accent); color: var(--accent-ink); }
+.key.active { background: linear-gradient(135deg, #a98bff, #cdb4ff); color: var(--accent-ink); border-color: transparent; }
 .key.round { border-radius: 50%; }
 .key.power { color: var(--err); }
 .key.span { grid-column: span 3; }

@@ -199,6 +199,8 @@ contourne pas. Sur l'appareil, **YouTube tourne donc dans un vrai Chromium**, af
 
 - l'appareil utilise le compositeur **sway** (à la place de Cage) : il place la fenêtre Chromium
   exactement sur la zone Musique (`electron/youtube-window.js`) ; la lecture continue en arrière-plan ;
+  les publicités sont bloquées par uBlock Origin Lite, téléchargé et tenu à jour tout seul (`electron/ublock.js`),
+  complété par `electron/youtube-clean/` (cartes de pub de l'accueil, bannières, pubs vidéo sautées) ;
 - le clavier à l'écran envoie les touches à Chromium avec `wtype` : touchez le bouton ⌨ de la page
   Musique, puis le champ à remplir (pas de détection automatique des champs dans Chromium) ;
 - profil Chromium séparé : `~/.config/frhios-youtube` (vos connexions y restent) ;
@@ -239,7 +241,7 @@ Tout tourne sur l'appareil, sans compte en ligne ni autre machine :
 | Appareil | Adresse | Intégration HA | Ce qu'il faut |
 |---|---|---|---|
 | Télé Philips 55OLED809 « Salon » (Ethernet) | 192.168.1.123 | *Android TV Remote* : marche/arrêt, volume, flèches, applis | code affiché sur la télé |
-| Ambilight de la télé | 192.168.1.123 | *Philips TV* (API JointSPACE 6) : les LEDs Ambilight deviennent une lumière | autre code affiché sur la télé |
+| Ambilight de la télé | 192.168.1.123 | *Philips TV* (API JointSPACE 6) : les LEDs Ambilight deviennent une lumière, réglée depuis la page **TV** (pas dans Appareils) | autre code affiché sur la télé |
 | 3 × prise Tapo P100(FR) | 192.168.1.15, .34, .154 | *TP-Link Smart Home* | e-mail + mot de passe du compte Tapo (une seule fois) ; **activer d'abord la « Compatibilité tierce »** (voir ci-dessous) |
 | Enceinte Spotify Connect (probablement un Echo) | 192.168.1.147 | — | |
 | Appareil Wi-Fi à puce Espressif, aucun port ouvert | 192.168.1.181 | — | probablement une LED Myko (voir ci-dessous) |
