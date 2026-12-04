@@ -60,6 +60,16 @@ contextBridge.exposeInMainWorld('frhios', {
   clipboard: {
     read: () => ipcRenderer.invoke('clipboard:read'),
   },
+  // Applis ouvertes depuis le terminal (sway) : liste, plein écran, clavier à l'écran
+  apps: {
+    state: () => ipcRenderer.invoke('apps:state'),
+    onState: (cb) => { ipcRenderer.on('apps:state', (_e, st) => cb(st)); },
+    onFocus: (cb) => { ipcRenderer.on('apps:focus', (_e, id) => cb(id)); },
+    action: (id, action, rect) => ipcRenderer.send('apps:action', id, action, rect),
+    setRect: (rect) => ipcRenderer.send('apps:rect', rect),
+    type: (id, text, mods) => ipcRenderer.send('apps:type', id, text, mods),
+    key: (id, name, mods) => ipcRenderer.send('apps:key', id, name, mods),
+  },
   wifi: {
     status: () => ipcRenderer.invoke('wifi:status'),
     scan: () => ipcRenderer.invoke('wifi:scan'),

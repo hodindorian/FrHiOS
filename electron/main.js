@@ -21,6 +21,9 @@ const KIOSK = process.argv.includes('--kiosk') || INSTALLER;
 // Sous sway (l'appareil), YouTube est un vrai Chromium flottant au-dessus de l'interface
 const SWAY = YoutubeWindow.available();
 const yt = SWAY ? new YoutubeWindow() : null;
+// Applis ouvertes depuis le terminal (firefox…) : clavier à l'écran et plein écran (voir external-apps.js)
+const { ExternalApps } = require('./external-apps');
+const extApps = SWAY && !INSTALLER ? new ExternalApps() : null;
 const PREFERRED_PORT = 38765; // port fixe : le localStorage (réglages, favoris) est lié à l'origine
 
 // Wayland si disponible, sinon X11
@@ -170,6 +173,30 @@ const clampRect = (r) => {
 function fromMainWindow(event) {
   return win && event.sender === win.webContents;
 }
+
+/* ------------------------- Applis externes (sway) ------------------------- */
+
+const APP_MODS = new Set(['ctrl', 'shift', 'alt']);
+const appMods = (m) => (Array.isArray(m) ? m.filter((x) => APP_MODS.has(x)) : []);
+const APP_KEYS = new Set(['BackSpace', 'Return', 'Escape', 'Tab', 'Left', 'Right', 'Up', 'Down', 'Home', 'End', 'Delete']);
+
+ipcMain.handle('apps:state', (event) => (fromMainWindow(event) && extApps ? extApps.state() : null));
+ipcMain.on('apps:action', (event, id, action, rect) => {
+  if (!fromMainWindow(event) || !extApps || !Number.isInteger(id)) return;
+  if (action === 'embed') extApps.embed(id, rect ? clampRect(rect) : null);
+  else if (action === 'hide') extApps.hide(id);
+  else if (action === 'tile') extApps.tile(id);
+  else if (action === 'close') extApps.close(id);
+});
+ipcMain.on('apps:rect', (event, rect) => { if (fromMainWindow(event) && extApps) extApps.setRect(clampRect(rect)); });
+ipcMain.on('apps:type', (event, id, text, mods) => {
+  if (!fromMainWindow(event) || !extApps || !Number.isInteger(id)) return;
+  if (typeof text === 'string' && text.length > 0 && text.length <= 2000) extApps.type(id, text, appMods(mods));
+});
+ipcMain.on('apps:key', (event, id, name, mods) => {
+  if (!fromMainWindow(event) || !extApps || !Number.isInteger(id) || !APP_KEYS.has(name)) return;
+  extApps.key(id, name, appMods(mods));
+});
 
 ipcMain.on('music:show', (event, service, rect) => {
   if (!fromMainWindow(event) || !SERVICES[service]) return;
@@ -605,6 +632,11 @@ async function createWindow() {
   win.webContents.on('will-navigate', (ev, url) => { if (!url.startsWith(origin)) ev.preventDefault(); });
 
   win.once('ready-to-show', () => win.show());
+  if (extApps) {
+    extApps.on('state', (st) => win?.webContents.send('apps:state', st));
+    extApps.on('app-focus', (id) => win?.webContents.send('apps:focus', id));
+    extApps.start();
+  }
   win.on('closed', () => { win = null; });
   // Rendu logiciel (--disable-gpu : machine virtuelle ou carte sans 3D) : l'interface désactive les effets
   // coûteux (flou d'arrière-plan, animations du décor) pour rester fluide.
@@ -634,4 +666,4 @@ app.on('second-instance', () => {
   if (win) { if (win.isMinimized()) win.restore(); win.focus(); }
 });
 app.on('window-all-closed', () => app.quit());
-app.on('before-quit', () => { yt?.destroy(); localHA?.stop(); });
+app.on('before-quit', () => { yt?.destroy(); extApps?.stop(); localHA?.stop(); });

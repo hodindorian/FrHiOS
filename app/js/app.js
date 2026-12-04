@@ -21,6 +21,7 @@ const settings = load();            // muté sur place (le module musique garde 
 const persist = () => save(settings);
 
 let backend = null;
+let osk = null;                     // clavier à l'écran (osk.js)
 let entities = [];
 let haLocal = null;                 // état du Home Assistant local (electron/ha-local.js)
 let backendToken = null;            // jeton avec lequel le backend actuel a été créé
@@ -515,8 +516,71 @@ async function netCall(fn) {
   render();
 }
 
+/* ---- Applis ouvertes depuis le terminal (firefox…), voir electron/external-apps.js ---- */
+let extApps = { apps: [], focused: null, embedded: null };
+let appView = null;           // appli affichée en plein écran (page « app »)
+let shownApp = null;          // appli actuellement posée sur la page (pour la ranger en la quittant)
+let viewBeforeApp = 'home';
+
+const appLabel = (a) => {
+  const n = String(a?.appId || '').split('.').pop() || String(a?.name || '');
+  return n ? n[0].toUpperCase() + n.slice(1) : 'Appli';
+};
+const findApp = (id) => extApps.apps.find((a) => a.id === id);
+
+function renderAppsBar() {
+  const bar = $('#apps-bar');
+  if (!bar) return;
+  bar.innerHTML = extApps.apps.map((a) => `
+    <button class="app-chip ${view === 'app' && appView === a.id ? 'active' : ''}" data-action="app-open" data-app="${a.id}"
+            aria-label="${esc(appLabel(a))} en plein écran">${icons.fullscreen}<span>${esc(appLabel(a))}</span></button>`).join('');
+}
+
+function appPageHTML() {
+  const a = findApp(appView);
+  if (!a) return '<div class="empty">Cette appli est fermée.</div>';
+  return `
+    <div class="title-row app-head">
+      <h1>${esc(appLabel(a))}</h1>
+      <div class="row-btns">
+        <button class="btn" data-action="app-kbd" data-app="${a.id}">${icons.keyboard} Clavier</button>
+        <button class="btn" data-action="app-tile" data-app="${a.id}">Côte à côte</button>
+        <button class="btn" data-action="app-close" data-app="${a.id}">${icons.close} Fermer</button>
+      </div>
+    </div>
+    <div class="app-slot" id="app-slot"></div>`;
+}
+
+// Zone où l'appli flotte : sous l'en-tête de la page, jusqu'au bas de la zone de contenu (le clavier reste visible)
+function appRect() {
+  const slot = $('#app-slot');
+  if (!slot) return null;
+  const v = $('.view').getBoundingClientRect();
+  const top = slot.getBoundingClientRect().top;
+  return { x: v.left, y: top, width: v.width, height: Math.max(100, v.bottom - top) };
+}
+
+// Après chaque rendu : poser l'appli de la page « app », ranger celle qu'on quitte
+function syncAppView() {
+  const api = window.frhios?.apps;
+  if (!api) return;
+  const want = view === 'app' && findApp(appView) ? appView : null;
+  if (shownApp && shownApp !== want && findApp(shownApp)?.mode === 'embedded') api.action(shownApp, 'hide');
+  if (want) {
+    const rect = appRect();
+    if (rect && (shownApp !== want || findApp(want)?.mode !== 'embedded')) api.action(want, 'embed', rect);
+    else if (rect) api.setRect(rect);
+  }
+  shownApp = want;
+}
+
+function leaveAppView() {
+  appView = null;
+  setView(viewBeforeApp && viewBeforeApp !== 'app' ? viewBeforeApp : 'home');
+}
+
 const VIEWS = {
-  home: homeView, devices: devicesView, tv: tvView, settings: settingsView, networks: networksView,
+  home: homeView, devices: devicesView, tv: tvView, settings: settingsView, networks: networksView, app: appPageHTML,
   setup: () => '<div id="setup-box"></div>',
 };
 
@@ -641,6 +705,8 @@ function render() {
   }
   if (view === 'settings') { mountWifi($('#wifi-box')); mountUpdate($('#update-box'), { toast }); }
   if (view === 'setup') mountSetup($('#setup-box'), { toast });
+  renderAppsBar();
+  syncAppView();
   tickClock();
 }
 
@@ -828,6 +894,16 @@ const ACTIONS = {
     render();
   },
   'open-setup': () => setView('setup'),
+  'app-open': (el) => {
+    const id = Number(el.dataset.app);
+    if (!findApp(id)) return;
+    if (view !== 'app') viewBeforeApp = view;
+    appView = id;
+    setView('app');
+  },
+  'app-kbd': (el) => { const a = findApp(Number(el.dataset.app)); if (a) osk?.toggleApp({ id: a.id, name: appLabel(a) }); },
+  'app-tile': (el) => { const id = Number(el.dataset.app); shownApp = null; window.frhios?.apps?.action(id, 'tile'); leaveAppView(); },
+  'app-close': (el) => { const id = Number(el.dataset.app); shownApp = null; window.frhios?.apps?.action(id, 'close'); leaveAppView(); },
   'open-networks': () => { netEdit = null; netForget = null; setView('networks'); },
   'net-edit': (el) => { netEdit = netEdit === el.dataset.id ? null : el.dataset.id; render(); },
   'net-toggle': (el) => {
@@ -922,7 +998,7 @@ function init() {
   $('.view').innerHTML = '<div id="v-dyn"></div><div id="v-music" hidden></div><div id="v-admin" hidden></div><div id="v-terminal" hidden></div>';
   // Dans Electron : vrais sites YouTube/Deezer. Dans un navigateur : lecteurs intégrés via des liens.
   $('#brand-mark').innerHTML = icons.flower;
-  const osk = createOsk({ root: $('#osk'), getSettings: () => settings, bridge: window.frhios?.osk });
+  osk = createOsk({ root: $('#osk'), getSettings: () => settings, bridge: window.frhios?.osk });
   if (window.frhios?.music) {
     pages.music = createElectronMusicPage($('#v-music'), settings, persist, icons, osk);
     pages.admin = createElectronMusicPage($('#v-admin'), settings, persist, icons, osk,
@@ -958,6 +1034,31 @@ function init() {
   render();
   setInterval(tickClock, 1000);
   startBackend();
+  // Applis ouvertes depuis le terminal : barre en haut, plein écran, clavier à l'écran
+  const appsApi = window.frhios?.apps;
+  if (appsApi) {
+    const onApps = (st) => {
+      if (!st) return;
+      extApps = st;
+      if (view === 'app' && !findApp(appView)) { shownApp = null; leaveAppView(); return; }
+      renderAppsBar();
+    };
+    appsApi.onState(onApps);
+    appsApi.state().then(onApps).catch(() => {});
+    // L'appli prend le focus (on l'a touchée) : si le clavier est ouvert, il tape dedans
+    appsApi.onFocus((id) => {
+      const a = findApp(id);
+      if (a && osk?.isOpen()) osk.setAppTarget({ id: a.id, name: appLabel(a) });
+    });
+    // Toucher l'interface ailleurs que sur le clavier : les touches reviennent à l'interface (terminal…)
+    document.addEventListener('pointerdown', (ev) => {
+      if (!osk?.appTarget() || ev.target.closest?.('#osk, [data-action="app-kbd"]')) return;
+      osk.setAppTarget(null);
+    }, true);
+    // La zone de contenu change de taille (clavier ouvert/fermé, rotation) : l'appli en plein écran suit
+    new ResizeObserver(() => { if (view === 'app' && shownApp) { const r = appRect(); if (r) appsApi.setRect(r); } }).observe($('.view'));
+  }
+
   // Réseau actuel : au démarrage puis toutes les 15 s (appareils liés à un réseau, voir networks.js)
   refreshNetwork();
   setInterval(() => { refreshNetwork(); tagDevicesOnNetwork(); }, 15000);
