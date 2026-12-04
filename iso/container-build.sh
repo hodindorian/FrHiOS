@@ -61,6 +61,14 @@ ln -sf /usr/lib/systemd/system/bluetooth.service                 "$W/dbus-org.bl
 ln -sf /etc/systemd/system/frhios-firstboot.service              "$W/multi-user.target.wants/frhios-firstboot.service"
 ln -sf /etc/systemd/system/frhios-keyring.service                "$W/multi-user.target.wants/frhios-keyring.service"
 ln -sf /usr/lib/systemd/system/systemd-timesyncd.service         "$W/sysinit.target.wants/systemd-timesyncd.service"
+# Le profil « baseline » active systemd-networkd : en double avec NetworkManager, il croit l'appareil
+# hors ligne (Ethernet débranché) et systemd-timesyncd ne synchronise alors jamais l'heure.
+rm -rf "$W/multi-user.target.wants/systemd-networkd.service" \
+       "$W/sockets.target.wants/systemd-networkd.socket" \
+       "$W/network-online.target.wants/systemd-networkd-wait-online.service" \
+       "$W/systemd-networkd-wait-online.service.d"
+ln -sf /dev/null "$W/systemd-networkd.service"
+ln -sf /dev/null "$W/systemd-networkd.socket"
 ln -sf /usr/share/zoneinfo/Europe/Paris                          "$PROFILE/airootfs/etc/localtime"
 
 # Identité de l'ISO et droits des fichiers
