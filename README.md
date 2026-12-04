@@ -1,16 +1,19 @@
 # FrHiOS
 
 Interface tactile pour piloter la maison depuis un petit PC sans clavier ni souris :
-lumières et prises (Tapo, LEDs Myko…), télé Philips 55OLED809, musique (YouTube, Deezer).
+lumières, prises et interrupteurs (Tapo, Smart Life/Tuya, Meross…), télé Philips 55OLED809 et son Ambilight,
+enceintes Google Home, musique (YouTube sans publicités, Deezer). Les appareils de chaque réseau Wi-Fi
+n'apparaissent que quand l'appareil est connecté à ce réseau.
 
 ## Architecture
 
 ```
-PC (i5, DDR4) + écran tactile avec haut-parleurs
-└─ Linux minimal (sans bureau)                  ← étape 4 : image « kiosque »
-   └─ Cage (compositeur Wayland plein écran) + Chromium
-      └─ app/   l'interface tactile (cette étape)
-         └─ Home Assistant (conteneur)           ← étape 2 : Tapo, Myko, TV Philips
+PC (Dell OptiPlex 3050, i5) + écran tactile avec haut-parleurs
+└─ Arch Linux minimal (sans bureau), installé depuis l'ISO FrHiOS
+   └─ sway (compositeur Wayland plein écran)
+      ├─ Electron : l'interface tactile (app/) + Deezer + administration de Home Assistant
+      ├─ Chromium : YouTube (connexion Google possible), avec bloqueurs de pubs
+      └─ Home Assistant + serveur Matter (conteneurs Docker) : télé, Tapo, Tuya, Meross, Google Cast…
 ```
 
 L'interface ne parle jamais directement aux appareils : elle parle à Home Assistant,
@@ -52,15 +55,21 @@ Le mode démo utilise de faux appareils : rien n'est envoyé sur le réseau.
 | `js/app.js` | pages, navigation, actions tactiles |
 | `js/backend-mock.js` | faux appareils (mode démo) |
 | `js/backend-ha.js` | client WebSocket Home Assistant (même interface que le mode démo) |
-| `js/setup.js` | page « Connecter des appareils » (formulaires d'ajout de Home Assistant, appareils de la maison) |
+| `js/setup.js` | page « Connecter des appareils » (formulaires d'ajout de Home Assistant, appareils de la maison, QR codes) |
+| `js/networks.js` | appareils liés à un réseau : reconnaissance du réseau, étiquettes « Réseau : … » (voir « Appareils et réseaux ») |
+| `js/wifi.js`, `js/update.js`, `js/terminal.js` | Réglages : Wi-Fi, mises à jour de FrHiOS, terminal intégré |
 | `../electron/ha-local.js` | Home Assistant local : compte et jeton créés tout seuls, ajout d'appareils, Matter |
 | `js/osk.js` | clavier AZERTY à l'écran (champs de l'interface **et** recherche dans YouTube/Deezer) |
-| `../electron/view-preload.js` | détecte les champs de texte dans YouTube/Deezer (n'expose rien aux sites) |
+| `../electron/view-preload.js` | détecte les champs de texte dans YouTube/Deezer ; rend le lecteur Deezer utilisable au doigt (n'expose rien aux sites) |
 | `../assets/background.jpg` | fond d'écran, teinté en violet par le CSS (`hue-rotate`) |
 | `js/music-electron.js` | page Musique dans Electron : onglets + zone où se superposent les sites |
 | `js/music.js` | page Musique dans un navigateur : lecteurs intégrés officiels via des liens |
 | `../electron/main.js` | fenêtre, serveur local, vues YouTube / Deezer (sessions persistantes) |
 | `../electron/preload.js` | pont minimal interface ↔ processus principal |
+| `../electron/youtube-window.js` | YouTube dans un vrai Chromium posé sur la page Musique (voir « YouTube ») |
+| `../electron/ublock.js`, `../electron/youtube-clean/` | bloqueurs de publicités de YouTube |
+| `../electron/updater.js` | mises à jour par tags GitHub (voir « Mettre à jour l'appareil ») |
+| `vendor/` | bibliothèques tierces : xterm.js (terminal), qrcode-generator (QR codes), avec leurs licences |
 | `js/store.js`, `js/icons.js` | réglages (localStorage), icônes SVG |
 | `css/style.css` | thème sombre, cibles tactiles larges |
 
@@ -87,7 +96,24 @@ Le mode démo utilise de faux appareils : rien n'est envoyé sur le réseau.
 Détails du système installé : utilisateur `frhios` (connexion automatique sur la console 1), mot de passe
 initial `frhios` pour la maintenance au clavier (console 2 : Ctrl+Alt+F2 ; à changer avec `passwd`),
 `root` verrouillé, pas de SSH. Réglages d'affichage de la machine : `/etc/frhios.conf`
-(par ex. `ELECTRON_EXTRA_FLAGS="--disable-gpu"`).
+(par ex. `ELECTRON_EXTRA_FLAGS="--disable-gpu"`). Réseau : NetworkManager seul (le `systemd-networkd` du profil
+archiso est retiré : en double, il empêchait la mise à l'heure par Internet) ; heure : `systemd-timesyncd`.
+
+### Matériel : Dell OptiPlex 3050 sans clavier
+
+Si la pile de la carte mère (CR2032) est changée, le BIOS revient à ses réglages d'usine : il bloque alors au
+démarrage avec une alerte « clavier absent » en attendant une touche. Les réglages se changent depuis Linux, sans
+clavier, avec l'outil Dell `smbios-token-ctl` (paquet `libsmbios`, `sudo`) :
+
+```sh
+sudo pacman -S libsmbios
+sudo smbios-token-ctl --token-id=0x009e --activate   # pas d'alerte « clavier absent »
+sudo smbios-token-ctl --token-id=0x044e --activate   # démarrage qui continue en cas d'avertissement
+sudo smbios-token-ctl --token-id=0x00a3 --activate   # rallumage après une coupure de courant
+```
+
+L'outil répond par un code d'erreur même quand il réussit : vérifier avec `sudo smbios-token-ctl --token-id=0x009e`
+(« value: true »). Autre solution : F2 au démarrage › *POST Behavior* (clavier branché).
 
 ## Éteindre, terminal, zsh
 
@@ -179,14 +205,16 @@ aussi la version proposée aux appareils (Réglages › Mises à jour) : une seu
 ## Tests et pipeline GitHub
 
 ```sh
-npm test        # ~40 tests, ~8 s, sans rien installer (Node, git et le shell suffisent)
+npm test        # ~60 tests, ~8 s, sans rien installer (Node, git et le shell suffisent)
 ```
 
 La pipeline `.github/workflows/ci.yml` lance ces tests à chaque `push` sur `main` et à chaque demande de fusion
 (onglet « Actions » du dépôt, ou « Run workflow » à la demande). Elle vérifie notamment : la syntaxe de tout le code
 et des scripts de l'ISO, le système de mise à jour (tags) contre un faux dépôt, le script d'installation à usage unique, le retour arrière au démarrage, la
-reconnaissance des appareils déjà connectés, l'analyse des liens YouTube/Deezer, la présence des fichiers du décor,
-et l'absence de secrets dans les fichiers suivis par git. Un second contrôle, `shellcheck`, est informatif.
+reconnaissance des appareils déjà connectés, les appareils liés à un réseau, le téléchargement du bloqueur de pubs,
+l'analyse des liens YouTube/Deezer, la présence des fichiers du décor, que chaque fichier chargé par l'interface a un
+type connu du serveur local (un module `.mjs` y est refusé et empêche l'interface de démarrer), et l'absence de
+secrets dans les fichiers suivis par git. Un second contrôle, `shellcheck`, est informatif.
 
 Elle ne construit **pas** l'ISO (trop lourd : Docker + 2 Go) ni ne teste l'affichage réel (sway, Chromium).
 
@@ -204,7 +232,9 @@ contourne pas. Sur l'appareil, **YouTube tourne donc dans un vrai Chromium**, af
 - le clavier à l'écran envoie les touches à Chromium avec `wtype` : touchez le bouton ⌨ de la page
   Musique, puis le champ à remplir (pas de détection automatique des champs dans Chromium) ;
 - profil Chromium séparé : `~/.config/frhios-youtube` (vos connexions y restent) ;
-- Deezer reste dans une vue Electron (pas de blocage de ce côté).
+- Deezer reste dans une vue Electron (pas de blocage de ce côté). Son lecteur est pensé pour la souris :
+  `electron/view-preload.js` simule la souris au doigt. Un 1er tap sur l'icône du volume ouvre le menu du son
+  (un 2e coupe le son), et les barres de progression et de volume se règlent en touchant ou en glissant.
 
 En développement (`npm start` sur votre PC, hors sway), YouTube reste la vue intégrée : sans connexion Google
 possible (recherche et lecture seulement).
@@ -236,6 +266,27 @@ Tout tourne sur l'appareil, sans compte en ligne ni autre machine :
   raccourcis vers les appareils de la maison, appairage Matter, retrait d'un appareil.
 - **Autre serveur** : Réglages › Source des appareils › *Autre serveur* (adresse + jeton saisis à la main).
 
+### Appareils et réseaux
+
+Un appareil **local** (piloté sur le réseau : Google Home, Tapo, télé, Meross…) ne fonctionne que sur son réseau.
+FrHiOS le lie donc à ce réseau : la première fois qu'il le voit fonctionner, il pose une **étiquette** Home Assistant
+« Réseau : *nom du Wi-Fi* » sur l'appareil (3 minutes après la connexion à un réseau, le temps que HA voie disparaître
+les appareils de l'ancien). Ailleurs, l'appareil est masqué (Appareils, Accueil, page TV) ; rien n'est supprimé.
+
+- **Page Réseaux** (bouton *Réseaux* de la page Appareils, ou Réglages › Réseaux) : une carte par réseau avec ses
+  appareils, et une carte *Partout*. *Changer* sur un appareil le lie à un ou plusieurs réseaux, ou *Partout* ;
+  *Oublier ce réseau* rend ses appareils visibles partout ; *Ajouter le réseau actuel* pour un réseau encore inconnu.
+- **Reconnaissance du réseau** : par l'adresse MAC de la box (passerelle), sinon par le nom du Wi-Fi. Deux box
+  utilisent souvent les mêmes adresses (192.168.1.x) : l'IP ne suffit pas. La même box en 2,4 / 5 GHz ou via un
+  répéteur reste le même réseau.
+- Les appareils **cloud** (Smart Life/Tuya…) ne sont pas liés automatiquement (ils marchent de partout) : les lier
+  à la main si on ne veut les voir que sur un réseau.
+- Les étiquettes sont stockées dans Home Assistant (*Paramètres › Appareils*, colonne Étiquettes). *Réglages ›
+  Tout afficher* montre tous les appareils, quel que soit le réseau.
+
+**Enceintes** (Google Home, Chromecast audio) : le bouton ⋯ de la tuile ouvre leurs réglages (volume, lecture /
+pause / suivant) ; une enceinte n'est jamais prise pour la télé.
+
 ### Appareils de la maison (scan du réseau du 23/11/2026, box Bbox)
 
 | Appareil | Adresse | Intégration HA | Ce qu'il faut |
@@ -245,6 +296,25 @@ Tout tourne sur l'appareil, sans compte en ligne ni autre machine :
 | 3 × prise Tapo P100(FR) | 192.168.1.15, .34, .154 | *TP-Link Smart Home* | e-mail + mot de passe du compte Tapo (une seule fois) ; **activer d'abord la « Compatibilité tierce »** (voir ci-dessous) |
 | Enceinte Spotify Connect (probablement un Echo) | 192.168.1.147 | — | |
 | Appareil Wi-Fi à puce Espressif, aucun port ouvert | 192.168.1.181 | — | probablement une LED Myko (voir ci-dessous) |
+
+**Autres marques** (Réglages › Connecter des appareils › autre appareil) :
+
+- **Smart Life / Tuya** (rubans LED, interrupteurs…) : intégration officielle *Tuya*. Saisir le « code
+  utilisateur » de l'appli Smart Life (Moi › ⚙ › Compte et sécurité › Code utilisateur), puis scanner
+  avec l'appli le QR code affiché à l'écran. Passe par le cloud Tuya : fonctionne sur n'importe quel réseau.
+- **Meross** (interrupteurs, prises) : pas d'intégration officielle. Il faut l'extension communautaire
+  [Meross LAN](https://github.com/krahabb/meross_lan), copiée dans `/var/lib/homeassistant/custom_components/meross_lan`
+  (root) puis Home Assistant redémarré (`sudo systemctl restart frhios-ha`). Ensuite : *Meross* › « Enregistrer
+  un profil cloud Meross » (compte Meross, une seule fois, pour récupérer la clé des appareils) ; le pilotage
+  reste local.
+
+### Appareils de la chambre (réseau SFR, scan du 04/12/2026)
+
+| Appareil | Adresse | Intégration HA | Ce qu'il faut |
+|---|---|---|---|
+| Google Nest Mini « Chambre » | 192.168.1.90 | *Google Cast* (ajoutée automatiquement par HA) | rien |
+| Interrupteur Meross MSS510X « La Patate » | 192.168.1.33 | *Meross LAN* (extension, voir ci-dessus) | compte Meross, une fois |
+| Ruban LED Lumary « Michel » (Smart Life) | 192.168.1.75 | *Tuya* (cloud) | code utilisateur Smart Life + QR code |
 
 Les adresses viennent du DHCP de la box : **réservez-les** dans la Bbox (bail statique), sinon elles
 peuvent changer. HA retrouve de toute façon la télé et les Tapo par découverte réseau (rubrique
@@ -298,7 +368,9 @@ remplacer par des LEDs Matter ou Tapo ; ou reprogrammer le contrôleur (puce Esp
 
 HA crée plusieurs entités par appareil (prise Tapo : interrupteur + LED + arrêt automatique + mises à jour…).
 La page Appareils n'affiche que l'entité principale (les entités « réglage » / « diagnostic » de HA sont
-masquées) et « Tout éteindre » ne touche qu'elles. *Réglages › Tout afficher* montre tout.
+masquées) et « Tout éteindre » ne touche qu'elles. *Réglages › Tout afficher* montre tout (y compris les
+appareils des autres réseaux). L'Ambilight n'est pas dans Appareils : il a sa carte sur la page **TV**
+(marche/arrêt, luminosité, couleur, modes de la télé) ; « Tout éteindre » l'éteint aussi.
 
 ## Limites connues
 
@@ -312,8 +384,10 @@ masquées) et « Tout éteindre » ne touche qu'elles. *Réglages › Tout affic
 - **Pas de DRM Widevine** dans Electron : suffisant pour YouTube et Deezer, pas pour du contenu protégé.
 - **Jeton Home Assistant** : en mode *Autre serveur*, stocké en clair dans le localStorage ; en mode local,
   dans `~/.config/frhios/home-assistant.json` (droits 0600).
-- L'automatisation de HA (`ha-local.js`) et la page d'ajout ont été testées contre un **faux serveur** qui imite
-  les API de HA (onboarding, jetons, formulaires d'ajout, Matter), pas encore contre un vrai Home Assistant.
+- Les tests automatiques de `ha-local.js` et de la page d'ajout utilisent un **faux serveur** qui imite les API de HA ;
+  l'ensemble a aussi été validé sur l'appareil avec un vrai Home Assistant (2026.11 : Tapo, télé, Google Cast, Tuya,
+  Meross LAN, étiquettes de réseau).
+- **Meross LAN** est une extension communautaire : elle n'est pas dans l'ISO, à installer à la main (voir plus haut).
 
 ## Actions personnalisées (accueil)
 
@@ -322,7 +396,8 @@ Les boutons sous l'horloge (« Tout éteindre », « Ambiance chaude ») sont in
 ## Étapes
 
 1. ✅ Prototype de l'interface (mode démo)
-2. ✅ Home Assistant local automatique + ajout de la télé, de l'Ambilight et des Tapo depuis l'écran ;
-   ⏳ à valider sur l'appareil ; LEDs Myko : cloud uniquement (voir « LEDs Myko »)
-3. ⏳ Finitions musique
-4. ⏳ Image Linux kiosque (Cage + Chromium) pour le petit PC
+2. ✅ Home Assistant local automatique + ajout de la télé, de l'Ambilight, des Tapo, de Google Cast, Smart Life
+   et Meross depuis l'écran, validé sur l'appareil ; LEDs Myko : cloud uniquement (voir « LEDs Myko »)
+3. ✅ Musique : YouTube dans Chromium avec connexion Google et bloqueurs de pubs, Deezer utilisable au doigt
+4. ✅ ISO d'installation (Arch + sway + Electron), mises à jour par tags GitHub avec retour arrière automatique
+5. ✅ Appareils liés à leur réseau Wi-Fi (page Réseaux)

@@ -287,9 +287,26 @@ ipcMain.handle('clipboard:read', (event) => (fromMainWindow(event) ? clipboard.r
 // nmcli en mode « terse » sépare les champs par « : » et échappe les « : » du contenu en « \: »
 const splitTerse = (line) => line.split(/(?<!\\):/).map((s) => s.replace(/\\:/g, ':').replace(/\\\\/g, '\\'));
 
+// Adresse MAC de la box (passerelle par défaut) : identifie le réseau actuel, même quand deux box
+// utilisent les mêmes adresses IP (voir app/js/networks.js)
+async function gatewayMac() {
+  try {
+    const routes = JSON.parse((await run('ip', ['-j', 'route', 'show', 'default'])).stdout || '[]')
+      .filter((r) => r.gateway && r.dev && !/^(docker|br-|veth)/.test(r.dev))
+      .sort((a, b) => (a.metric || 0) - (b.metric || 0));
+    if (!routes.length) return null;
+    const { gateway, dev } = routes[0];
+    const neigh = JSON.parse((await run('ip', ['-j', 'neigh', 'show', gateway, 'dev', dev])).stdout || '[]');
+    const mac = neigh.find((n) => /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(n.lladdr || ''))?.lladdr;
+    return mac ? mac.toLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
+
 ipcMain.handle('wifi:status', async (event) => {
   if (!fromMainWindow(event)) return { available: false };
-  const dev = await run('nmcli', ['-t', '-f', 'TYPE,STATE,CONNECTION', 'device']);
+  const [dev, gw] = await Promise.all([run('nmcli', ['-t', '-f', 'TYPE,STATE,CONNECTION', 'device']), gatewayMac()]);
   if (!dev.ok) return { available: false };
   const rows = dev.stdout.split('\n').filter(Boolean).map(splitTerse);
   const wifi = rows.find((r) => r[0] === 'wifi');
@@ -300,6 +317,7 @@ ipcMain.handle('wifi:status', async (event) => {
     wifiConnected: wifi?.[1] === 'connected',
     ssid: wifi?.[1] === 'connected' ? wifi[2] : null,
     ethernet: Boolean(eth),
+    gw,
   };
 });
 

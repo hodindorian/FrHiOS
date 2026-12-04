@@ -9,6 +9,7 @@ import { mountUpdate } from './update.js';
 import { createTerminalPage } from './terminal.js';
 import { createOsk } from './osk.js';
 import { mountSetup, onHaStatus } from './setup.js';
+import { visibleOnNetwork, devicesToTag, sameNetwork } from './networks.js';
 
 /* ============================== Utilitaires ============================== */
 
@@ -81,6 +82,43 @@ function subtitle(e) {
 }
 
 const byId = (id) => entities.find((e) => e.id === id);
+
+/* ---- Appareils liés à un réseau (voir networks.js) ---- */
+// Réseau actuel { ssid, gw } ; null = aucun réseau ; undefined = inconnu (navigateur) : pas de filtre
+let network;
+let networkSince = Date.now();
+const TAG_DELAY_MS = 3 * 60 * 1000; // après un changement de réseau, HA met un peu de temps à voir les appareils absents
+
+// Entités à afficher : celles du réseau actuel (Réglages › « Tout afficher » : toutes)
+const shownEntities = () => (backend ? backend.getEntities() : [])
+  .filter((e) => settings.showAll || visibleOnNetwork(e, network));
+
+async function refreshNetwork() {
+  const st = await window.frhios?.wifi?.status?.().catch(() => null);
+  if (!st?.available) return;
+  const next = st.ssid || st.gw ? { ssid: st.ssid || '', gw: st.gw || '' } : null;
+  const key = (n) => (n ? `${n.ssid}|${n.gw}` : '');
+  if (network !== undefined && key(next) === key(network)) return;
+  // Même box, adresse MAC pas encore connue (ou l'inverse) : ce n'est pas un nouveau réseau
+  const same = network && next && ((network.gw && network.gw === next.gw) || (network.ssid && network.ssid === next.ssid));
+  if (!same) networkSince = Date.now();
+  network = next;
+  scheduleRender();
+}
+
+// Marque les appareils locaux vus en fonctionnement sur ce réseau (une fois le réseau stable)
+let tagging = false;
+async function tagDevicesOnNetwork() {
+  if (tagging || !network || !backend?.tagNetwork || Date.now() - networkSince < TAG_DELAY_MS) return;
+  tagging = true;
+  try {
+    await backend.tagNetwork(devicesToTag(backend.getEntities(), network), network);
+  } catch (err) {
+    console.warn('[réseau] étiquetage impossible :', err.message);
+  } finally {
+    tagging = false;
+  }
+}
 
 // Une tuile par appareil. Home Assistant crée souvent plusieurs entités par appareil (prise Tapo :
 // l'interrupteur, sa LED, l'arrêt automatique, les mises à jour…) : on ne garde que la principale.
@@ -206,8 +244,8 @@ function noDevicesHTML(what = 'Aucun appareil connecté pour l’instant.') {
   return `<div class="empty">${what}<br>Connectez Home Assistant dans <b>Réglages</b>, ou utilisez le mode démo.</div>`;
 }
 
-const addButton = () => (mode() === 'local' && haLocal?.state === 'ready'
-  ? `<button class="btn" data-action="open-setup">${icons.plus} Ajouter</button>` : '');
+const addButton = () => `<div class="row-btns">${backend?.networks ? '<button class="btn" data-action="open-networks">Réseaux</button>' : ''}${mode() === 'local' && haLocal?.state === 'ready'
+  ? `<button class="btn" data-action="open-setup">${icons.plus} Ajouter</button>` : ''}</div>`;
 
 function devicesView() {
   const list = controllable();
@@ -238,7 +276,8 @@ const TV_MAC = '0C:CA:FB:6E:82:92';
 // Il peut y avoir d'autres lecteurs (enceinte, Chromecast de la télé…) : ils passent après.
 function tvEntities() {
   const remote = entities.find((e) => e.domain === 'remote');
-  const players = entities.filter((e) => e.domain === 'media_player');
+  // Les enceintes (Google Home…) ne sont jamais « la télé »
+  const players = entities.filter((e) => e.domain === 'media_player' && e.attributes.device_class !== 'speaker');
   const tv = (remote && players.find((p) => p.device && p.device === remote.device))
     || players.find((p) => /t[ée]l[ée]|tv|salon|philips/i.test(`${p.name} ${p.id}`))
     || players[0];
@@ -394,8 +433,13 @@ function settingsView() {
         <button class="btn" data-action="open-terminal">Ouvrir</button>
       </div>` : ''}
 
+      ${backend?.networks ? `<div class="switch-row">
+        <span>Réseaux <span class="muted">(quels appareils apparaissent sur quel réseau)</span></span>
+        <button class="btn" data-action="open-networks">Gérer</button>
+      </div>` : ''}
+
       <div class="switch-row">
-        <span>Tout afficher <span class="muted">(chaque réglage des appareils en tuile : LED, arrêt auto…)</span></span>
+        <span>Tout afficher <span class="muted">(chaque réglage des appareils en tuile : LED, arrêt auto… et les appareils des autres réseaux)</span></span>
         <button class="btn" data-action="toggle-show-all">${settings.showAll ? 'Oui' : 'Non'}</button>
       </div>
 
@@ -414,8 +458,65 @@ function settingsView() {
     </div>`;
 }
 
+/* ---- Page « Réseaux » : quels appareils apparaissent sur quel réseau (voir networks.js) ---- */
+let netEdit = null;    // appareil dont on choisit le réseau
+let netForget = null;  // réseau dont on confirme l'oubli
+
+function networksView() {
+  const head = `<div class="title-row"><h1>Réseaux</h1><button class="btn" data-action="nav" data-view="devices">Appareils</button></div>`;
+  if (!backend?.networks) return `${head}<div class="empty">Disponible avec Home Assistant.</div>`;
+  const nets = backend.networks();
+  const devs = backend.deviceList();
+  const current = network ? nets.find((n) => sameNetwork(n, network)) : null;
+  const netName = (n) => n.ssid || n.name.replace(/^Réseau : /, '') || 'Réseau';
+
+  const row = (d) => {
+    const editing = netEdit === d.id;
+    return `
+      <div class="net-dev">
+        <button class="wifi-item ${editing ? 'active' : ''}" data-action="net-edit" data-id="${esc(d.id)}">
+          <span>${esc(d.name)}${d.model ? `<br><span class="muted net-model">${esc(d.model)}</span>` : ''}</span>
+          <span class="muted">${editing ? 'Fermer' : 'Changer'}</span>
+        </button>
+        ${editing ? `
+          <div class="net-choices">
+            ${nets.map((n) => `<button class="key ${d.networks.includes(n.id) ? 'active' : ''}" data-action="net-toggle" data-id="${esc(d.id)}" data-net="${esc(n.id)}">${esc(netName(n))}</button>`).join('')}
+            <button class="key ${d.networks.length ? '' : 'active'}" data-action="net-anywhere" data-id="${esc(d.id)}">Partout</button>
+          </div>` : ''}
+      </div>`;
+  };
+
+  const card = (title, badge, list, footer = '') => `
+    <div class="card net-card">
+      <h3>${esc(title)}${badge ? ` <span class="net-badge">${badge}</span>` : ''}</h3>
+      ${list.length ? `<div class="wifi-list net-list">${list.map(row).join('')}</div>` : '<p class="hint">Aucun appareil.</p>'}
+      ${footer}
+    </div>`;
+
+  const forget = (n) => (netForget === n.id
+    ? `<div class="row net-forget"><button class="btn primary danger-fill" data-action="net-forget" data-net="${esc(n.id)}">Oublier « ${esc(netName(n))} »</button><button class="btn" data-action="net-forget-cancel">Annuler</button></div>
+       <p class="hint">Ses appareils seront visibles sur tous les réseaux.</p>`
+    : `<div class="row net-forget"><button class="btn" data-action="net-forget" data-net="${esc(n.id)}">Oublier ce réseau</button></div>`);
+
+  const ordered = [...nets].sort((a, b) => (b === current) - (a === current));
+  return `${head}
+    <p class="hint">Un appareil lié à un réseau n’apparaît que quand la tablette est connectée à ce réseau.
+      Les nouveaux appareils locaux sont liés tout seuls au réseau où ils fonctionnent.
+      Actuellement : <b>${esc(network ? network.ssid || 'Ethernet' : 'aucun réseau')}</b>.</p>
+    ${network && !current ? `<div class="chips"><button class="chip-btn" data-action="net-add-current">${icons.plus} Ajouter le réseau actuel</button></div>` : ''}
+    <div class="remote">
+      ${ordered.map((n) => card(netName(n), n === current ? 'Réseau actuel' : '', devs.filter((d) => d.networks.includes(n.id)), forget(n))).join('')}
+      ${card('Partout', 'tous les réseaux', devs.filter((d) => !d.networks.length))}
+    </div>`;
+}
+
+async function netCall(fn) {
+  try { await fn(); } catch (err) { toast(`Échec : ${err.message}`); }
+  render();
+}
+
 const VIEWS = {
-  home: homeView, devices: devicesView, tv: tvView, settings: settingsView,
+  home: homeView, devices: devicesView, tv: tvView, settings: settingsView, networks: networksView,
   setup: () => '<div id="setup-box"></div>',
 };
 
@@ -436,6 +537,8 @@ function sheetHTML(e) {
         <button class="btn ${on ? '' : 'primary'}" data-action="toggle" data-id="${esc(e.id)}">${on ? 'Éteindre' : 'Allumer'}</button>
       </div>
 
+      ${e.domain === 'media_player' ? playerControlsHTML(e) : ''}
+
       ${hasBrightness(e) ? `
         <div class="field-label"><span>Luminosité</span><span id="bright-val">${brightnessPct(e)} %</span></div>
         <input type="range" id="bright" min="1" max="100" value="${brightnessPct(e)}" data-id="${esc(e.id)}">` : ''}
@@ -454,6 +557,25 @@ function sheetHTML(e) {
 
       <div style="margin-top:1.6rem"><button class="btn" data-action="close-sheet" style="width:100%">Fermer</button></div>
     </div>`;
+}
+
+// Enceinte / lecteur (Google Home, Chromecast…) : volume et lecture
+function playerControlsHTML(e) {
+  if (isUnavailable(e)) return '<p class="hint">Indisponible.</p>';
+  const vol = e.attributes.volume_level;
+  const playing = e.state === 'playing';
+  const title = [e.attributes.media_title, e.attributes.media_artist].filter(Boolean).join(' · ');
+  return `
+      ${title ? `<p class="hint">${esc(title)}</p>` : ''}
+      ${vol != null ? `
+        <div class="field-label"><span>Volume</span><span data-val="player-vol">${Math.round(vol * 100)} %</span></div>
+        <input type="range" class="player-vol" min="0" max="100" value="${Math.round(vol * 100)}" data-id="${esc(e.id)}" data-label="player-vol">` : ''}
+      ${['playing', 'paused'].includes(e.state) ? `
+        <div class="seg" style="margin-top:1rem">
+          <button data-action="player" data-svc="media_previous_track" data-id="${esc(e.id)}" aria-label="Précédent">⏮</button>
+          <button data-action="player" data-svc="media_play_pause" data-id="${esc(e.id)}">${playing ? 'Pause' : 'Lecture'}</button>
+          <button data-action="player" data-svc="media_next_track" data-id="${esc(e.id)}" aria-label="Suivant">⏭</button>
+        </div>` : ''}`;
 }
 
 let powerOpen = false;              // fenêtre « Éteindre / Redémarrer » ouverte
@@ -536,7 +658,7 @@ function scheduleRender() {
   rafPending = true;
   requestAnimationFrame(() => {
     rafPending = false;
-    entities = backend ? backend.getEntities() : [];
+    entities = shownEntities();
     if (powerOpen) return;
     if (sheetId) { if (!dragging) renderSheet(); return; }
     // Ne pas écraser un champ de saisie ou un curseur en cours d'utilisation
@@ -594,7 +716,7 @@ async function startBackend() {
   backend.onStatus(setStatus);
   try {
     await backend.connect();
-    entities = backend.getEntities();
+    entities = shownEntities();
   } catch (err) {
     setStatus('err', 'Hors ligne');
     toast(err.message);
@@ -629,7 +751,8 @@ const ACTIONS = {
   more: (el) => {
     const e = byId(el.dataset.id);
     if (!e) return;
-    if (e.domain === 'media_player') setView('tv'); else openSheet(e.id);
+    // La télé : sa télécommande ; une enceinte (Google Home…) : sa fenêtre de réglages
+    if (e.domain === 'media_player' && e.id === tvEntities().tv?.id) setView('tv'); else openSheet(e.id);
   },
 
   'close-sheet': () => closeSheet(),
@@ -656,6 +779,7 @@ const ACTIONS = {
   },
 
   'light-color': (el) => call('light', 'turn_on', el.dataset.id, { rgb_color: rgbFrom(el.dataset.rgb) }),
+  player: (el) => call('media_player', el.dataset.svc, el.dataset.id),
   'light-effect': (el) => call('light', 'turn_on', el.dataset.id, { effect: el.dataset.effect }),
   'light-temp': (el) => call('light', 'turn_on', el.dataset.id, { color_temp_kelvin: Number(el.dataset.k) }),
 
@@ -704,8 +828,24 @@ const ACTIONS = {
     render();
   },
   'open-setup': () => setView('setup'),
+  'open-networks': () => { netEdit = null; netForget = null; setView('networks'); },
+  'net-edit': (el) => { netEdit = netEdit === el.dataset.id ? null : el.dataset.id; render(); },
+  'net-toggle': (el) => {
+    const d = backend.deviceList().find((x) => x.id === el.dataset.id);
+    if (!d) return;
+    const nets = d.networks.includes(el.dataset.net) ? d.networks.filter((n) => n !== el.dataset.net) : [...d.networks, el.dataset.net];
+    netCall(() => backend.setDeviceNetworks(d.id, nets));
+  },
+  'net-anywhere': (el) => netCall(() => backend.setDeviceNetworks(el.dataset.id, [])),
+  'net-add-current': () => netCall(() => backend.addNetwork(network)),
+  'net-forget': (el) => {
+    if (netForget !== el.dataset.net) { netForget = el.dataset.net; render(); return; }
+    netForget = null;
+    netCall(() => backend.deleteNetwork(el.dataset.net));
+  },
+  'net-forget-cancel': () => { netForget = null; render(); },
   'toggle-ha-pw': () => { showHaPassword = !showHaPassword; render(); },
-  'toggle-show-all': () => { settings.showAll = !settings.showAll; persist(); render(); },
+  'toggle-show-all': () => { settings.showAll = !settings.showAll; persist(); entities = shownEntities(); render(); },
   'save-settings': () => {
     settings.haUrl = $('#ha-url').value.trim();
     settings.haToken = $('#ha-token').value.trim();
@@ -751,11 +891,17 @@ function bind() {
   // Curseurs de la fenêtre de détail : on envoie la valeur au fil de l'eau (avec une petite pause)
   let sliderTimer = null;
   document.addEventListener('input', (ev) => {
-    const own = ev.target.classList?.contains('light-bright');
+    const vol = ev.target.classList?.contains('player-vol');
+    const own = vol || ev.target.classList?.contains('light-bright');
     if (ev.target.id !== 'bright' && !own) return;
     const v = Number(ev.target.value);
     const label = own ? $(`[data-val="${ev.target.dataset.label}"]`) : $('#bright-val');
     if (label) label.textContent = `${v} %`;
+    if (vol) {
+      clearTimeout(sliderTimer);
+      sliderTimer = setTimeout(() => call('media_player', 'volume_set', ev.target.dataset.id, { volume_level: v / 100 }), 120);
+      return;
+    }
     clearTimeout(sliderTimer);
     sliderTimer = setTimeout(() => call('light', 'turn_on', ev.target.dataset.id, { brightness_pct: v }), 120);
   });
@@ -812,6 +958,9 @@ function init() {
   render();
   setInterval(tickClock, 1000);
   startBackend();
+  // Réseau actuel : au démarrage puis toutes les 15 s (appareils liés à un réseau, voir networks.js)
+  refreshNetwork();
+  setInterval(() => { refreshNetwork(); tagDevicesOnNetwork(); }, 15000);
 
   // Mises à jour : pastille sur « Réglages » quand une version est disponible
   window.frhios?.update?.onState?.((st) => {

@@ -412,3 +412,17 @@ html.lite .osk, html.lite .inst-card { background: rgba(18, 10, 40, .97); }
 }
 .changes { margin: .2rem 0 1rem; padding-left: 1.2rem; line-height: 1.6; color: var(--text); }
 .btn[disabled] { opacity: .5; pointer-events: none; }
+
+/* QR code à scanner avec l'appli d'un fabricant (page « Connecter des appareils ») */
+.qr-box { background: #fff; border-radius: 16px; padding: .8rem; width: min(20rem, 100%); margin: .4rem auto; }
+.qr-box svg { display: block; width: 100%; height: auto; }
+
+/* ---------- Réseaux ---------- */
+.row-btns { display: flex; gap: .6rem; }
+.net-list { max-height: none; }
+.net-dev { display: grid; gap: .5rem; }
+.net-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: .5rem; padding: 0 0 .4rem; }
+.net-choices .key { min-height: 3.4rem; font-size: .95rem; padding: 0 .6rem; }
+.net-badge { margin-left: .5em; padding: .15em .6em; border-radius: 999px; background: var(--accent); color: var(--accent-ink); font-size: .75rem; letter-spacing: .03em; text-transform: none; }
+.net-forget { margin-top: 1rem; }
+.net-model { font-size: .8rem; font-weight: 500; }

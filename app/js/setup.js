@@ -5,6 +5,8 @@
 // Les appareils de la maison (scan du réseau du 23/11/2026) sont proposés en un geste, adresse
 // déjà remplie : il ne reste que le code affiché sur la télé ou le compte Tapo à saisir.
 
+import qrcode from '../vendor/qrcode/qrcode.js';
+
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -26,6 +28,9 @@ const OTHER = [
   { handler: 'philips_js', name: 'Télé Philips (Ambilight)' },
   { handler: 'cast', name: 'Chromecast / enceinte Google' },
   { handler: 'wled', name: 'Ruban LED WLED (contrôleur Wi-Fi local)' },
+  { handler: 'tuya', name: 'Smart Life / Tuya (rubans LED, interrupteurs…)' },
+  // Extension communautaire (à installer dans Home Assistant) : proposée seulement si elle est présente
+  { handler: 'meross_lan', name: 'Meross (interrupteurs, prises)', optional: true },
 ];
 
 const DOMAIN_NAMES = {
@@ -33,7 +38,7 @@ const DOMAIN_NAMES = {
   matter: 'Matter', cast: 'Google Cast', met: 'Météo', radio_browser: 'Radios',
   shopping_list: 'Liste de courses', google_translate: 'Synthèse vocale', sun: 'Soleil',
   hassio: 'Supervisor', backup: 'Sauvegardes', go2rtc: 'Flux vidéo', thread: 'Thread',
-  dlna_dmr: 'Lecteur DLNA', wled: 'WLED', upnp: 'Box (UPnP)', spotify: 'Spotify', alexa_devices: 'Amazon Alexa',
+  dlna_dmr: 'Lecteur DLNA', wled: 'WLED', tuya: 'Smart Life · Tuya', meross_lan: 'Meross', upnp: 'Box (UPnP)', spotify: 'Spotify', alexa_devices: 'Amazon Alexa',
 };
 // Intégrations techniques ajoutées d'office par HA : inutile de les montrer
 const HIDDEN_DOMAINS = new Set(['sun', 'met', 'radio_browser', 'shopping_list', 'google_translate', 'backup', 'go2rtc', 'hassio']);
@@ -168,7 +173,13 @@ export function mountSetup(box, { toast } = {}) {
     try {
       await loadTranslations([handler]);
       await show(unwrap(await api.startFlow(handler)), true);
-    } catch (err) { back(`Échec : ${err.message}`); }
+    } catch (err) {
+      // Extension communautaire absente de Home Assistant (ex. Meross LAN) : le dire clairement
+      const ext = OTHER.find((o) => o.handler === handler && o.optional);
+      back(ext && /invalid handler|not found|unknown/i.test(err.message)
+        ? `${ext.name} : l’extension « ${handler} » n’est pas installée dans Home Assistant (voir README).`
+        : `Échec : ${err.message}`);
+    }
   }
 
   async function resume(flowId, handler) {
@@ -265,12 +276,25 @@ export function mountSetup(box, { toast } = {}) {
 
   /* ---------------- formulaire ---------------- */
 
+  // QR code (sélecteur « qr_code » de HA) dessiné en SVG
+  function qrSvg(cfg) {
+    try {
+      const qr = qrcode(0, ['L', 'M', 'Q', 'H'].includes(cfg?.error_correction_level?.toUpperCase?.()) ? cfg.error_correction_level.toUpperCase() : 'M');
+      qr.addData(String(cfg?.data || ''));
+      qr.make();
+      return qr.createSvgTag({ cellSize: 6, margin: 3, scalable: true });
+    } catch {
+      return '<p class="hint err-text">QR code impossible à afficher.</p>';
+    }
+  }
+
   function fieldKind(f) {
     const sel = f.selector && Object.keys(f.selector)[0];
     if (sel === 'text') return f.selector.text?.type === 'password' ? 'password' : 'text';
     if (sel === 'select') return 'select';
     if (sel === 'boolean') return 'boolean';
     if (sel === 'number') return 'number';
+    if (sel === 'qr_code') return 'qr';
     if (f.type === 'select') return 'select';
     if (f.type === 'boolean') return 'boolean';
     if (f.type === 'integer' || f.type === 'float') return 'number';
@@ -298,6 +322,10 @@ export function mountSetup(box, { toast } = {}) {
     const errText = err ? `<p class="hint err-text">${esc(errorText(domain, err))}</p>` : '';
     const v = currentValue(f);
     let input;
+    if (kind === 'qr') {
+      // QR code à scanner avec l'appli du fabricant (ex. Smart Life pour Tuya) : rien à saisir
+      return `<div class="qr-box">${qrSvg(f.selector.qr_code)}</div>${help ? `<p class="hint">${esc(help)}</p>` : ''}`;
+    }
     if (kind === 'select') {
       input = `<div class="opt-list">${optionsOf(f).map((o) => `
         <button type="button" class="wifi-item ${String(v) === String(o.value) ? 'active' : ''}"
@@ -371,6 +399,7 @@ export function mountSetup(box, { toast } = {}) {
     const payload = {};
     for (const f of (flow.data_schema || []).filter((x) => x.type !== 'constant')) {
       const kind = fieldKind(f);
+      if (kind === 'qr') continue;
       let v;
       if (kind === 'select' || kind === 'boolean') v = currentValue(f);
       else {
