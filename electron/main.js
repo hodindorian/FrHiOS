@@ -331,6 +331,24 @@ async function gatewayMac() {
   }
 }
 
+async function activeSsid() {
+  const r = await run('nmcli', ['-t', '-f', 'ACTIVE,SSID', 'device', 'wifi', 'list', '--rescan', 'no']);
+  const row = r.stdout.split('\n').filter(Boolean).map(splitTerse).find((x) => x[0] === 'yes' && x[1]);
+  return row ? row[1] : null;
+}
+
+// Les réseaux Wi-Fi enregistrés ne doivent pas dépendre du nom de la carte Wi-Fi : celui d'une clé USB
+// (wlp0s20f0u6…) change avec le port où elle est branchée, et NetworkManager créerait alors un doublon
+// (« Box 1 ») au lieu de reconnaître le réseau. `nmcli device wifi connect` les attache à la carte utilisée.
+async function unbindWifiProfiles() {
+  const r = await run('nmcli', ['-t', '-f', 'UUID,TYPE', 'connection', 'show']);
+  for (const [uuid, type] of r.stdout.split('\n').filter(Boolean).map(splitTerse)) {
+    if (type !== '802-11-wireless') continue;
+    const cur = await run('nmcli', ['-g', 'connection.interface-name', 'connection', 'show', uuid]);
+    if (cur.ok && cur.stdout.trim()) await run('nmcli', ['connection', 'modify', uuid, 'connection.interface-name', '']);
+  }
+}
+
 ipcMain.handle('wifi:status', async (event) => {
   if (!fromMainWindow(event)) return { available: false };
   const [dev, gw] = await Promise.all([run('nmcli', ['-t', '-f', 'TYPE,STATE,CONNECTION', 'device']), gatewayMac()]);
@@ -338,11 +356,14 @@ ipcMain.handle('wifi:status', async (event) => {
   const rows = dev.stdout.split('\n').filter(Boolean).map(splitTerse);
   const wifi = rows.find((r) => r[0] === 'wifi');
   const eth = rows.find((r) => r[0] === 'ethernet' && r[1] === 'connected');
+  const connected = wifi?.[1] === 'connected';
   return {
     available: true,
     hasWifi: Boolean(wifi),
-    wifiConnected: wifi?.[1] === 'connected',
-    ssid: wifi?.[1] === 'connected' ? wifi[2] : null,
+    wifiConnected: connected,
+    // Vrai nom du Wi-Fi : la colonne CONNECTION est le nom du réglage NetworkManager, qui peut différer
+    // (« Box 1 » quand NetworkManager a créé un doublon, par exemple après un changement de port USB)
+    ssid: connected ? (await activeSsid()) || wifi[2] : null,
     ethernet: Boolean(eth),
     gw,
   };
@@ -380,6 +401,7 @@ ipcMain.handle('wifi:connect', (event, ssid, password) => new Promise((resolve) 
   child.on('error', () => { clearTimeout(timer); resolve({ ok: false, error: 'NetworkManager indisponible' }); });
   child.on('close', (code) => {
     clearTimeout(timer);
+    if (code === 0) unbindWifiProfiles().catch(() => {});
     resolve(code === 0 ? { ok: true } : { ok: false, error: out.trim().split('\n').pop() || 'Échec de la connexion' });
   });
   if (password) child.stdin.write(`${password}\n`);
@@ -655,6 +677,7 @@ async function createWindow() {
 
 app.whenReady().then(() => {
   Menu.setApplicationMenu(null);
+  if (process.platform === 'linux') unbindWifiProfiles().catch(() => {});
   startLocalHA();
   return createWindow();
 }).catch((err) => {
