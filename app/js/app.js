@@ -811,7 +811,15 @@ const ACTIONS = {
 
   toggle: (el) => {
     const e = byId(el.dataset.id);
-    if (e) call(e.domain, 'toggle', e.id);
+    if (!e) return;
+    // Télé : comme le bouton de la télécommande (télécommande + réveil par le réseau). Les lecteurs
+    // multimédias n'acceptent pas toujours « toggle » (la télé Philips le refuse) : marche/arrêt explicite.
+    if (e.domain === 'media_player' || e.domain === 'remote') {
+      const { tv, remote } = tvEntities();
+      if (e.id === tv?.id || e.id === remote?.id) { ACTIONS['tv-power'](); return; }
+      if (e.domain === 'media_player') { call('media_player', isOn(e) ? 'turn_off' : 'turn_on', e.id); return; }
+    }
+    call(e.domain, 'toggle', e.id);
   },
 
   more: (el) => {
