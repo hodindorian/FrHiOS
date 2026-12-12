@@ -23,6 +23,10 @@ const SWAY = YoutubeWindow.available();
 const yt = SWAY ? new YoutubeWindow() : null;
 // Applis ouvertes depuis le terminal (firefox…) : clavier à l'écran et plein écran (voir external-apps.js)
 const { ExternalApps } = require('./external-apps');
+// Bluetooth (enceintes, casques, manettes…) : voir bluetooth.js
+const { Bluetooth, followBluetoothAudio } = require('./bluetooth');
+const bt = process.platform === 'linux' && !INSTALLER ? new Bluetooth() : null;
+let stopBtAudio = null; // enceinte / casque Bluetooth connecté : il devient la sortie audio
 const extApps = SWAY && !INSTALLER ? new ExternalApps() : null;
 const PREFERRED_PORT = 38765; // port fixe : le localStorage (réglages, favoris) est lié à l'origine
 
@@ -172,6 +176,34 @@ const clampRect = (r) => {
 
 function fromMainWindow(event) {
   return win && event.sender === win.webContents;
+}
+
+/* ------------------------- Bluetooth ------------------------- */
+
+const btSend = () => bt?.state().then((st) => win?.webContents.send('bt:state', st)).catch(() => {});
+ipcMain.handle('bt:state', (event) => (fromMainWindow(event) && bt ? bt.state() : { available: false }));
+ipcMain.handle('bt:power', async (event, on) => (fromMainWindow(event) && bt ? bt.power(Boolean(on)) : false));
+ipcMain.handle('bt:scan', async (event) => {
+  if (!fromMainWindow(event) || !bt) return false;
+  const p = bt.scan(12);
+  setTimeout(btSend, 300); // « recherche en cours »
+  const tick = setInterval(btSend, 4500);
+  await p.finally(() => clearInterval(tick));
+  return true;
+});
+ipcMain.handle('bt:pair', async (event, mac) => {
+  if (!fromMainWindow(event) || !bt || !Bluetooth.validMac(mac)) return { ok: false, error: 'Refusé' };
+  const r = await bt.pair(mac.toUpperCase(), { onPasskey: (code) => win?.webContents.send('bt:passkey', code) });
+  btSend();
+  return r;
+});
+for (const action of ['connect', 'disconnect', 'remove']) {
+  ipcMain.handle(`bt:${action}`, async (event, mac) => {
+    if (!fromMainWindow(event) || !bt || !Bluetooth.validMac(mac)) return false;
+    const ok = await bt[action](mac.toUpperCase());
+    btSend();
+    return ok;
+  });
 }
 
 /* ------------------------- Applis externes (sway) ------------------------- */
@@ -678,6 +710,7 @@ async function createWindow() {
 app.whenReady().then(() => {
   Menu.setApplicationMenu(null);
   if (process.platform === 'linux') unbindWifiProfiles().catch(() => {});
+  if (bt) stopBtAudio = followBluetoothAudio();
   startLocalHA();
   return createWindow();
 }).catch((err) => {
@@ -689,4 +722,4 @@ app.on('second-instance', () => {
   if (win) { if (win.isMinimized()) win.restore(); win.focus(); }
 });
 app.on('window-all-closed', () => app.quit());
-app.on('before-quit', () => { yt?.destroy(); extApps?.stop(); localHA?.stop(); });
+app.on('before-quit', () => { yt?.destroy(); extApps?.stop(); stopBtAudio?.(); localHA?.stop(); });

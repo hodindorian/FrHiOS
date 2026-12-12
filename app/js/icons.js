@@ -16,6 +16,7 @@ export const icons = {
   shift: svg('<path d="M12 4l8 9h-5v6H9v-6H4z"/>'),
   close: svg('<path d="M6 6l12 12M18 6L6 18"/>'),
   bulb: svg('<path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-4 10.5c.7.7 1 1.5 1 2.5h6c0-1 .3-1.8 1-2.5A6 6 0 0 0 12 3z"/>'),
+  bluetooth: svg('<path d="M7 7l10 10-5 5V2l5 5L7 17"/>'),
   plug: svg('<path d="M9 2v6M15 2v6M6 8h12v4a6 6 0 0 1-12 0zM12 18v4"/>'),
   power: svg('<path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.8 0"/>'),
   fullscreen: svg('<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>'),

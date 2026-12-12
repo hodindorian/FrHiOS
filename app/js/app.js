@@ -434,6 +434,11 @@ function settingsView() {
         <button class="btn" data-action="open-terminal">Ouvrir</button>
       </div>` : ''}
 
+      ${window.frhios?.bluetooth ? `<div class="switch-row">
+        <span>Bluetooth <span class="muted">(enceintes, casques, manettes, claviers…)</span></span>
+        <button class="btn" data-action="open-bluetooth">Gérer</button>
+      </div>` : ''}
+
       ${backend?.networks ? `<div class="switch-row">
         <span>Réseaux <span class="muted">(quels appareils apparaissent sur quel réseau)</span></span>
         <button class="btn" data-action="open-networks">Gérer</button>
@@ -516,6 +521,85 @@ async function netCall(fn) {
   render();
 }
 
+/* ---- Page « Bluetooth » (electron/bluetooth.js) ---- */
+let bt = null;              // état : { available, powered, scanning, devices, found }
+let btBusy = null;          // adresse de l'appareil en cours d'appairage / connexion
+let btPasskey = null;       // code à taper sur le clavier qu'on appaire
+let btForget = null;        // appareil dont on confirme l'oubli
+const BT_KIND = { audio: 'Audio', input: 'Clavier / souris / manette', phone: 'Téléphone', computer: 'Ordinateur', other: '' };
+
+function bluetoothView() {
+  const head = `<div class="title-row"><h1>Bluetooth</h1><button class="btn" data-action="nav" data-view="settings">Réglages</button></div>`;
+  if (!bt) return `${head}<div class="empty">Chargement…</div>`;
+  if (!bt.available) return `${head}<div class="empty">Aucun adaptateur Bluetooth sur cet appareil.</div>`;
+  const power = `
+    <div class="switch-row">
+      <span>Bluetooth <span class="muted">${bt.powered ? 'activé' : 'désactivé'}</span></span>
+      <button class="btn" data-action="bt-power">${bt.powered ? 'Désactiver' : 'Activer'}</button>
+    </div>`;
+  if (!bt.powered) return `${head}<div class="card">${power}</div>`;
+
+  const sub = (d) => [BT_KIND[d.kind], d.battery != null ? `batterie ${d.battery} %` : ''].filter(Boolean).join(' · ');
+  const mine = (d) => {
+    const busy = btBusy === d.mac;
+    const forgetting = btForget === d.mac;
+    return `
+      <div class="bt-dev">
+        <div class="bt-name">${icons.bluetooth}<span>${esc(d.name)}${sub(d) ? `<br><span class="muted net-model">${esc(sub(d))}</span>` : ''}</span>
+          ${d.connected ? '<span class="net-badge">Connecté</span>' : ''}</div>
+        <div class="row-btns">
+          ${forgetting
+            ? `<button class="btn primary danger-fill" data-action="bt-remove" data-mac="${esc(d.mac)}">Oublier</button>
+               <button class="btn" data-action="bt-forget-cancel">Annuler</button>`
+            : `<button class="btn ${d.connected ? '' : 'primary'}" data-action="${d.connected ? 'bt-disconnect' : 'bt-connect'}" data-mac="${esc(d.mac)}" ${btBusy ? 'disabled' : ''}>
+                 ${busy ? '…' : d.connected ? 'Déconnecter' : 'Connecter'}</button>
+               <button class="btn" data-action="bt-forget" data-mac="${esc(d.mac)}" ${btBusy ? 'disabled' : ''}>Oublier</button>`}
+        </div>
+      </div>`;
+  };
+  const near = (d) => `
+    <div class="bt-dev">
+      <div class="bt-name">${icons.bluetooth}<span>${esc(d.name)}${sub(d) ? `<br><span class="muted net-model">${esc(sub(d))}</span>` : ''}</span></div>
+      <div class="row-btns"><button class="btn primary" data-action="bt-pair" data-mac="${esc(d.mac)}" ${btBusy ? 'disabled' : ''}>
+        ${btBusy === d.mac ? 'Appairage…' : 'Appairer'}</button></div>
+    </div>`;
+
+  return `${head}
+    <div class="remote">
+      <div class="card">${power}</div>
+      ${btPasskey ? `<div class="card bt-passkey"><h3>Code à taper sur le clavier</h3><p class="bt-code">${esc(btPasskey)}</p>
+        <p class="hint">Tapez ce code sur le clavier Bluetooth, puis Entrée.</p></div>` : ''}
+      <div class="card">
+        <h3>Mes appareils</h3>
+        ${bt.devices.length ? `<div class="bt-list">${bt.devices.map(mine).join('')}</div>` : '<p class="hint">Aucun appareil appairé.</p>'}
+      </div>
+      <div class="card">
+        <h3>Appareils à proximité</h3>
+        <p class="hint">Mettez l’appareil en mode appairage (souvent : maintenir le bouton Bluetooth ou marche quelques secondes), puis lancez la recherche.</p>
+        <div class="row"><button class="btn ${bt.scanning ? '' : 'primary'}" data-action="bt-scan" ${bt.scanning || btBusy ? 'disabled' : ''}>
+          ${bt.scanning ? 'Recherche en cours…' : 'Rechercher'}</button></div>
+        ${bt.found.length ? `<div class="bt-list">${bt.found.map(near).join('')}</div>` : (bt.scanning ? '' : '<p class="hint">Aucun appareil trouvé pour l’instant.</p>')}
+      </div>
+    </div>`;
+}
+
+async function btRefresh() {
+  try { bt = await window.frhios.bluetooth.state(); } catch { bt = { available: false }; }
+  if (view === 'bluetooth') render();
+}
+
+async function btAction(mac, fn, okMsg) {
+  btBusy = mac; btForget = null; render();
+  try {
+    const r = await fn();
+    const ok = typeof r === 'object' ? r.ok : r;
+    if (typeof r === 'object' && r.warning) toast(r.warning);
+    else toast(ok ? okMsg : (r?.error || 'Échec, réessayez'));
+  } catch (err) { toast(`Échec : ${err.message}`); }
+  btBusy = null; btPasskey = null;
+  await btRefresh();
+}
+
 /* ---- Applis ouvertes depuis le terminal (firefox…), voir electron/external-apps.js ---- */
 let extApps = { apps: [], focused: null, embedded: null };
 let appView = null;           // appli affichée en plein écran (page « app »)
@@ -580,7 +664,7 @@ function leaveAppView() {
 }
 
 const VIEWS = {
-  home: homeView, devices: devicesView, tv: tvView, settings: settingsView, networks: networksView, app: appPageHTML,
+  home: homeView, devices: devicesView, tv: tvView, settings: settingsView, networks: networksView, bluetooth: bluetoothView, app: appPageHTML,
   setup: () => '<div id="setup-box"></div>',
 };
 
@@ -928,6 +1012,19 @@ const ACTIONS = {
     netCall(() => backend.deleteNetwork(el.dataset.net));
   },
   'net-forget-cancel': () => { netForget = null; render(); },
+  'open-bluetooth': () => { btForget = null; setView('bluetooth'); btRefresh(); },
+  'bt-power': async () => { await window.frhios.bluetooth.power(!bt?.powered); btRefresh(); },
+  'bt-scan': async () => {
+    bt = { ...bt, scanning: true, found: [] }; render();
+    await window.frhios.bluetooth.scan();
+    btRefresh();
+  },
+  'bt-pair': (el) => { const { mac } = el.dataset; btAction(mac, () => window.frhios.bluetooth.pair(mac), 'Appareil appairé et connecté'); },
+  'bt-connect': (el) => { const { mac } = el.dataset; btAction(mac, () => window.frhios.bluetooth.connect(mac), 'Connecté'); },
+  'bt-disconnect': (el) => { const { mac } = el.dataset; btAction(mac, () => window.frhios.bluetooth.disconnect(mac), 'Déconnecté'); },
+  'bt-forget': (el) => { btForget = el.dataset.mac; render(); },
+  'bt-forget-cancel': () => { btForget = null; render(); },
+  'bt-remove': (el) => { const { mac } = el.dataset; btAction(mac, () => window.frhios.bluetooth.remove(mac), 'Appareil oublié'); },
   'toggle-ha-pw': () => { showHaPassword = !showHaPassword; render(); },
   'toggle-show-all': () => { settings.showAll = !settings.showAll; persist(); entities = shownEntities(); render(); },
   'save-settings': () => {
@@ -1065,6 +1162,14 @@ function init() {
     }, true);
     // La zone de contenu change de taille (clavier ouvert/fermé, rotation) : l'appli en plein écran suit
     new ResizeObserver(() => { if (view === 'app' && shownApp) { const r = appRect(); if (r) appsApi.setRect(r); } }).observe($('.view'));
+  }
+
+  // Bluetooth : l'état arrive du processus principal pendant une recherche ou après un appairage
+  if (window.frhios?.bluetooth) {
+    window.frhios.bluetooth.onState((st) => { bt = st; if (view === 'bluetooth') render(); });
+    window.frhios.bluetooth.onPasskey((code) => { btPasskey = code; if (view === 'bluetooth') render(); });
+    // Connexion / déconnexion faite par l'appareil lui-même (casque éteint…) : la page reste à jour
+    setInterval(() => { if (view === 'bluetooth' && !btBusy && !bt?.scanning) btRefresh(); }, 8000);
   }
 
   // Réseau actuel : au démarrage puis toutes les 15 s (appareils liés à un réseau, voir networks.js)

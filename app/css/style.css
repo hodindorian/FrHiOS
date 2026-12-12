@@ -438,3 +438,11 @@ html.lite .osk, html.lite .inst-card { background: rgba(18, 10, 40, .97); }
 .app-head { flex-wrap: wrap; }
 .app-slot { min-height: 40vh; }
 .osk-key.target { color: var(--accent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* ---------- Bluetooth ---------- */
+.bt-list { display: flex; flex-direction: column; gap: .6rem; margin-top: .6rem; }
+.bt-dev { display: flex; align-items: center; justify-content: space-between; gap: .8rem; flex-wrap: wrap;
+  padding: .7rem .9rem; border-radius: 14px; background: var(--surface); border: 1px solid var(--line); }
+.bt-name { display: flex; align-items: center; gap: .7rem; min-width: 0; }
+.bt-name svg { width: 1.4rem; height: 1.4rem; flex: none; color: var(--accent); }
+.bt-code { font-size: 2.6rem; font-weight: 700; letter-spacing: .3em; margin: .4rem 0; }

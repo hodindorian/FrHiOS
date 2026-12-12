@@ -70,6 +70,18 @@ contextBridge.exposeInMainWorld('frhios', {
     type: (id, text, mods) => ipcRenderer.send('apps:type', id, text, mods),
     key: (id, name, mods) => ipcRenderer.send('apps:key', id, name, mods),
   },
+  // Bluetooth : appareils appairés, recherche, appairage
+  bluetooth: {
+    state: () => ipcRenderer.invoke('bt:state'),
+    onState: (cb) => { ipcRenderer.on('bt:state', (_e, st) => cb(st)); },
+    onPasskey: (cb) => { ipcRenderer.on('bt:passkey', (_e, code) => cb(code)); },
+    power: (on) => ipcRenderer.invoke('bt:power', on),
+    scan: () => ipcRenderer.invoke('bt:scan'),
+    pair: (mac) => ipcRenderer.invoke('bt:pair', mac),
+    connect: (mac) => ipcRenderer.invoke('bt:connect', mac),
+    disconnect: (mac) => ipcRenderer.invoke('bt:disconnect', mac),
+    remove: (mac) => ipcRenderer.invoke('bt:remove', mac),
+  },
   wifi: {
     status: () => ipcRenderer.invoke('wifi:status'),
     scan: () => ipcRenderer.invoke('wifi:scan'),

@@ -68,6 +68,7 @@ Le mode démo utilise de faux appareils : rien n'est envoyé sur le réseau.
 | `../electron/preload.js` | pont minimal interface ↔ processus principal |
 | `../electron/youtube-window.js` | YouTube dans un vrai Chromium posé sur la page Musique (voir « YouTube ») |
 | `../electron/ublock.js`, `../electron/youtube-clean/` | bloqueurs de publicités de YouTube |
+| `../electron/bluetooth.js` | Bluetooth : recherche, appairage, connexion (voir « Bluetooth ») |
 | `../electron/updater.js` | mises à jour par tags GitHub (voir « Mettre à jour l'appareil ») |
 | `vendor/` | bibliothèques tierces : xterm.js (terminal), qrcode-generator (QR codes), avec leurs licences |
 | `js/store.js`, `js/icons.js` | réglages (localStorage), icônes SVG |
@@ -129,6 +130,25 @@ L'outil répond par un code d'erreur même quand il réussit : vérifier avec `s
   plugin git, alias pacman/ls/git). Ont été volontairement retirés : identifiants et jetons, mot de passe
   en clair d'un alias, adresses de serveurs, outils de développement absents du mini PC, et l'alias
   `kill -9 -1`. Si vous ajoutez un alias à votre `.zshrc`, recopiez-le à la main dans ce fichier.
+
+## Bluetooth
+
+Réglages › **Bluetooth** › Gérer : enceintes, casques, manettes, claviers, souris.
+
+- **Rechercher** (12 s) liste les appareils à proximité **en mode appairage** (souvent : maintenir le bouton
+  Bluetooth ou marche quelques secondes). Les balises sans nom (montres, objets connectés d'autres
+  personnes…) ne sont pas affichées.
+- **Appairer** appaire, approuve et connecte l'appareil en une fois. Les demandes de confirmation sont
+  acceptées toutes seules ; un clavier qui demande un code l'affiche en grand à l'écran (à taper sur le
+  clavier, puis Entrée).
+- **Mes appareils** : connecter / déconnecter, batterie quand l'appareil la donne, **Oublier** (avec
+  confirmation). Un appareil approuvé se reconnecte seul quand on le rallume.
+- Le son : une enceinte ou un casque connecté devient une sortie audio de PipeWire (module bluez5 de
+  `pipewire-audio`, installé avec `pipewire-pulse`).
+
+Tout passe par `bluetoothctl` (`bluez-utils`), sans droits root. Il faut un adaptateur Bluetooth : la
+plupart des cartes Wi-Fi internes en ont un (Intel AX210 par exemple), les clés USB Wi-Fi rarement.
+Les appareils Matter neufs utilisent aussi le Bluetooth pour leur appairage (voir « Home Assistant »).
 
 ## Mettre à jour l'appareil sans réinstaller l'ISO
 
