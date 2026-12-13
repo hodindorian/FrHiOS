@@ -201,8 +201,11 @@ class Bluetooth {
 /*
  * Son : quand une enceinte ou un casque Bluetooth se connecte (appairage, bouton « Connecter » ou
  * reconnexion automatique quand on le rallume), sa sortie audio devient la sortie par défaut et les sons
- * en cours (YouTube, Deezer…) y passent. Sans ça, PipeWire garde la sortie choisie avant (HDMI de la
- * tablette). À la déconnexion, PipeWire revient tout seul sur la sortie de la tablette.
+ * en cours (YouTube, Deezer, Jarvis…) y passent. Au démarrage, un appareil Bluetooth déjà connecté est
+ * choisi de la même façon. Sans ça, PipeWire garde la sortie choisie avant (celle de la tablette). Au
+ * débranchement, PipeWire revient tout seul sur la sortie de la tablette. Les casques USB ne sont pas
+ * pris d'office : on peut n'en utiliser que le micro (profil « Mono Input » de la carte, retenu par
+ * WirePlumber).
  */
 const isBtSink = (name) => /^bluez_output\./.test(name);
 
@@ -225,16 +228,28 @@ function parseSinks(out) {
 function followBluetoothAudio() {
   let sub = null;
   let known = new Map();
+  const use = async (name) => {
+    await pactl(['set-default-sink', name]);
+    // les sons déjà en cours suivent (sinon ils restent sur l'ancienne sortie jusqu'à leur fin)
+    for (const line of String((await pactl(['list', 'short', 'sink-inputs'])) || '').split('\n')) {
+      const id = line.split('\t')[0];
+      if (/^\d+$/.test(id)) await pactl(['move-sink-input', id, name]);
+    }
+  };
   const useNew = async () => {
     const out = await pactl(['list', 'short', 'sinks']);
     if (out == null) return;
     const sinks = parseSinks(out);
     const fresh = [...sinks].filter(([i, name]) => isBtSink(name) && !known.has(i));
     known = sinks;
-    if (fresh.length) await pactl(['set-default-sink', fresh[fresh.length - 1][1]]);
+    if (fresh.length) await use(fresh[fresh.length - 1][1]);
   };
   const start = async () => {
     known = parseSinks(await pactl(['list', 'short', 'sinks']));
+    // appareil Bluetooth déjà connecté au démarrage, mais la sortie est restée sur la tablette : on le prend
+    const current = String((await pactl(['get-default-sink'])) || '').trim();
+    const headset = [...known.values()].filter(isBtSink).pop();
+    if (headset && !isBtSink(current)) await use(headset);
     const p = spawn('pactl', ['subscribe'], { stdio: ['ignore', 'pipe', 'ignore'] });
     p.stdout.setEncoding('utf8');
     p.stdout.on('data', (d) => { if (/Event 'new' on sink #/.test(d)) setTimeout(useNew, 500); });

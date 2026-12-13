@@ -1,0 +1,115 @@
+#!/bin/sh
+# Paquets de la tablette, pour Jarvis : INSTALLER et METTRE À JOUR, rien d'autre.
+# Lancé en root sans mot de passe par l'utilisateur frhios (voir /etc/sudoers.d/frhios), donc volontairement
+# étroit : chaque action est une commande fixe, les noms de paquets sont vérifiés, aucune option n'est transmise.
+#
+#   frhios-pkg verifier              paquets à mettre à jour (base de données temporaire, rien n'est changé)
+#   frhios-pkg mettre-a-jour         pacman -Syu (dépôts officiels)
+#   frhios-pkg installer NOM…        pacman -Syu --needed NOM… (1 à 10 paquets des dépôts officiels)
+#   frhios-pkg ha-verifier           version de Home Assistant installée / dernière version stable
+#   frhios-pkg ha-mettre-a-jour      télécharge la dernière image stable, relance Home Assistant si elle a changé
+#
+# Jamais : supprimer un paquet (-R), installer un fichier local ou une adresse (-U), écraser des fichiers d'autres
+# paquets (--overwrite), changer la configuration de pacman, passer des options. Avec --noconfirm, pacman répond
+# « non » aux questions qui retireraient un paquet en conflit : l'opération s'arrête sans rien changer.
+# Le seul retrait possible est celui prévu par Arch lors d'une mise à jour, quand un paquet est remplacé par
+# son successeur officiel (« replaces »). Les paquets AUR ne sont pas gérés (ils compileraient du code arbitraire).
+set -eu
+PATH=/usr/bin
+export PATH LC_ALL=C
+HA_IMAGE=ghcr.io/home-assistant/home-assistant:stable
+LOG=/var/log/frhios-pkg.log
+
+die() { echo "frhios-pkg : $*" >&2; exit 2; }
+note() { [ "$(id -u)" = 0 ] && printf '%s %s\n' "$(date '+%F %T')" "$*" >> "$LOG" 2>/dev/null || true; }
+
+[ $# -ge 1 ] || die "action manquante (verifier, mettre-a-jour, installer NOM…, ha-verifier, ha-mettre-a-jour)"
+ACTION="$1"; shift
+
+case "$ACTION" in
+  verifier|mettre-a-jour|ha-verifier|ha-mettre-a-jour)
+    [ $# -eq 0 ] || die "« $ACTION » ne prend pas d'argument" ;;
+  installer)
+    [ $# -ge 1 ] || die "installer : au moins un nom de paquet"
+    [ $# -le 10 ] || die "installer : 10 paquets au plus"
+    for p in "$@"; do
+      # nom de paquet Arch seulement : ni option (-…), ni chemin, ni adresse, ni dépôt/nom
+      # (case et non grep : grep accepterait « vlc<retour à la ligne>-Rns », ligne par ligne)
+      case "$p" in
+        ''|[-.]*|*[!a-z0-9@._+-]*) die "nom de paquet non valable : « $p »" ;;
+      esac
+      [ ${#p} -le 100 ] || die "nom de paquet trop long"
+    done ;;
+  *) die "action inconnue « $ACTION » (permis : verifier, mettre-a-jour, installer, ha-verifier, ha-mettre-a-jour)" ;;
+esac
+
+[ "$(id -u)" = 0 ] || die "doit être lancé en administrateur : sudo -n /usr/local/bin/frhios-pkg $ACTION"
+
+pacman_busy() {
+  if [ -e /var/lib/pacman/db.lck ]; then
+    echo "pacman est déjà occupé (une installation ou une mise à jour est en cours) : réessayez plus tard." >&2
+    exit 3
+  fi
+}
+
+case "$ACTION" in
+  verifier)
+    # Comme checkupdates : copie des bases de données dans un dossier temporaire, le système n'est pas touché
+    # (pas de « pacman -Sy » seul, qui préparerait une mise à jour partielle).
+    TMP=$(mktemp -d /tmp/frhios-pkg.XXXXXX)
+    trap 'rm -rf "$TMP"' EXIT
+    mkdir "$TMP/sync"
+    # pacman télécharge sous l'utilisateur « alpm » (DownloadUser) : il doit pouvoir écrire dans sync/
+    chmod 755 "$TMP"
+    chown alpm "$TMP/sync" 2>/dev/null || chmod 777 "$TMP/sync"
+    ln -s /var/lib/pacman/local "$TMP/local"
+    cp -p /var/lib/pacman/sync/*.db "$TMP/sync/" 2>/dev/null || true
+    pacman -Sy --dbpath "$TMP" --logfile /dev/null >/dev/null 2>&1 || { echo "Dépôts injoignables (réseau ?)." >&2; exit 4; }
+    LIST=$(pacman -Qu --dbpath "$TMP" 2>/dev/null || true)
+    if [ -z "$LIST" ]; then echo "Système à jour : aucun paquet à mettre à jour."; else
+      echo "$(printf '%s\n' "$LIST" | wc -l) paquet(s) à mettre à jour :"; printf '%s\n' "$LIST"; fi ;;
+  mettre-a-jour)
+    pacman_busy
+    note "mise à jour du système"
+    pacman -Syu --noconfirm
+    note "mise à jour terminée" ;;
+  installer)
+    pacman_busy
+    for p in "$@"; do
+      # paquet, groupe ou nom « fourni » des dépôts (pacman -Sp : simulation, rien n'est installé)
+      pacman -Sp --noconfirm --print-format '%n' -- "$p" >/dev/null 2>&1 \
+        || die "« $p » n'existe pas dans les dépôts officiels (essayez : pacman -Ss $p)"
+    done
+    note "installation : $*"
+    # -Syu : la façon sûre d'installer sous Arch (jamais de mise à jour partielle) ; --needed : rien de réinstallé
+    pacman -Syu --needed --noconfirm -- "$@"
+    note "installation terminée : $*" ;;
+  ha-verifier|ha-mettre-a-jour)
+    command -v docker >/dev/null || { echo "Docker n'est pas installé." >&2; exit 4; }
+    version() {
+      docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' "$1" 2>/dev/null \
+        | grep -v '^<no value>$' || docker image inspect --format '{{ index .Config.Labels "io.hass.version" }}' "$1" 2>/dev/null || true
+    }
+    CUR=$(version "$HA_IMAGE"); CUR=${CUR:-inconnue}
+    if [ "$ACTION" = ha-verifier ]; then
+      LATEST=$(curl -fsS --max-time 15 https://version.home-assistant.io/stable.json 2>/dev/null \
+        | python -I -c 'import json,sys; print(json.load(sys.stdin)["homeassistant"]["default"])' 2>/dev/null || true)
+      echo "Home Assistant installé : $CUR"
+      if [ -z "$LATEST" ]; then echo "Dernière version stable : introuvable (réseau ?)"
+      elif [ "$LATEST" = "$CUR" ]; then echo "Dernière version stable : $LATEST (à jour)"
+      else echo "Dernière version stable : $LATEST (mise à jour disponible)"; fi
+      exit 0
+    fi
+    BEFORE=$(docker image inspect --format '{{.Id}}' "$HA_IMAGE" 2>/dev/null || true)
+    note "Home Assistant : téléchargement de $HA_IMAGE (version $CUR)"
+    docker pull "$HA_IMAGE"
+    AFTER=$(docker image inspect --format '{{.Id}}' "$HA_IMAGE" 2>/dev/null || true)
+    if [ -n "$AFTER" ] && [ "$AFTER" = "$BEFORE" ]; then
+      echo "Home Assistant est déjà à jour ($CUR)."; exit 0
+    fi
+    # L'ancienne image reste sur le disque (aucune suppression) : « docker image prune » à la main pour la place.
+    systemctl restart frhios-ha
+    NEW=$(version "$HA_IMAGE")
+    note "Home Assistant mis à jour : $CUR -> ${NEW:-?}"
+    echo "Home Assistant mis à jour : $CUR -> ${NEW:-?}. Il redémarre (une à deux minutes)." ;;
+esac

@@ -86,6 +86,7 @@ file_permissions+=(
   ["/usr/local/bin/frhios-install"]="0:0:755"
   ["/usr/local/bin/frhios-image"]="0:0:755"
   ["/usr/local/bin/frhios-ha-config"]="0:0:755"
+  ["/usr/local/bin/frhios-pkg"]="0:0:755"
   ["/etc/sudoers.d/frhios"]="0:0:440"
 )
 EOF

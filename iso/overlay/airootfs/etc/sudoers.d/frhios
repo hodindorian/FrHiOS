@@ -4,3 +4,6 @@
 # APRÈS celle de wheel : l'interface d'installation (utilisateur frhios) ne peut lancer en root,
 # sans mot de passe, que ce script.
 frhios ALL=(root) NOPASSWD: /usr/local/bin/frhios-install
+# Jarvis : installer et mettre à jour les paquets (et l'image de Home Assistant), RIEN d'autre. Le script
+# n'accepte que 5 actions fixes et des noms de paquets vérifiés : ni suppression, ni fichier local, ni option.
+frhios ALL=(root) NOPASSWD: /usr/local/bin/frhios-pkg

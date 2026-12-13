@@ -45,6 +45,11 @@ pipewire-alsa
 wireplumber
 alsa-utils
 
+# --- Jarvis, l'assistant vocal (electron/jarvis/) : Python pour l'écoute et les réponses,
+#     pactl (libpulse) pour baisser les autres sons pendant la conversation
+python
+libpulse
+
 # --- polices (l'interface utilise une serif et le symbole ✦)
 noto-fonts
 noto-fonts-emoji

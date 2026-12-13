@@ -69,6 +69,8 @@ Le mode démo utilise de faux appareils : rien n'est envoyé sur le réseau.
 | `../electron/youtube-window.js` | YouTube dans un vrai Chromium posé sur la page Musique (voir « YouTube ») |
 | `../electron/ublock.js`, `../electron/youtube-clean/` | bloqueurs de publicités de YouTube |
 | `../electron/bluetooth.js` | Bluetooth : recherche, appairage, connexion (voir « Bluetooth ») |
+| `../electron/jarvis.js` | Jarvis, l'assistant vocal : installation, lancement, réglages (voir « Jarvis ») |
+| `../electron/jarvis/` | Jarvis côté Python : `jarvis.py` (écoute, réponses, voix), `train_wake.py` (mot d'éveil), `setup.sh` (installation) |
 | `../electron/updater.js` | mises à jour par tags GitHub (voir « Mettre à jour l'appareil ») |
 | `vendor/` | bibliothèques tierces : xterm.js (terminal), qrcode-generator (QR codes), avec leurs licences |
 | `js/store.js`, `js/icons.js` | réglages (localStorage), icônes SVG |
@@ -149,6 +151,149 @@ Réglages › **Bluetooth** › Gérer : enceintes, casques, manettes, claviers,
 Tout passe par `bluetoothctl` (`bluez-utils`), sans droits root. Il faut un adaptateur Bluetooth : la
 plupart des cartes Wi-Fi internes en ont un (Intel AX210 par exemple), les clés USB Wi-Fi rarement.
 Les appareils Matter neufs utilisent aussi le Bluetooth pour leur appairage (voir « Home Assistant »).
+
+## Jarvis (assistant vocal)
+
+Réglages › **Jarvis** › Installer, puis dire **« Jarvis »** : il répond « Oui ? » et écoute (ou directement
+« Jarvis, allume Michel », « Jarvis, qu'est-ce que je fais demain ? »). Il parle à la manière du J.A.R.V.I.S.
+d'Iron Man : majordome posé, poli, pince-sans-rire, qui vouvoie (« Monsieur », « Madame » ou rien, au choix).
+Quand la conversation est finie (« merci », « ok super », une commande faite, une phrase qui ne lui est pas
+adressée), il cesse d'écouter. Il retient les tournures sur lesquelles vous terminez (`endings.json`) : revues
+deux fois, elles closent la conversation directement. Le bouton micro de la barre du haut fait la même chose
+au toucher. Pendant la conversation, les autres sons (musique, YouTube…) descendent à 5 % ; après chaque
+réponse, Jarvis écoute encore 8 s : on continue la discussion sans redire « Jarvis ». On peut aussi lui
+couper la parole (Réglages › Jarvis › « Couper la parole à Jarvis », une fois la voix apprise) : pendant qu'il
+parle, le micro reste ouvert, et dès que l'empreinte de votre voix est reconnue — nettement distincte de sa
+propre voix revenue par le haut-parleur, faute d'annulation d'écho — il se tait et écoute la suite de votre
+phrase ; l'IA sait que sa réponse a été coupée.
+
+| Étape | Où | Comment |
+|---|---|---|
+| Mot d'éveil « Jarvis » | tablette | empreintes vocales d'openWakeWord + petit réseau entraîné **sur l'appareil** (`train_wake.py`), puis vérification par Whisper avant de biper : une fausse alerte (télé) passe inaperçue |
+| Fin de phrase, texte | tablette | Silero VAD, faster-whisper `base` (≈ 1 s) ; s'il hésite, la phrase est refaite avec `small` (≈ 3 s, plus juste) |
+| Commandes d'appareils | tablette | Home Assistant (`/api/conversation/process`, reconnaissance locale, sans IA, ≈ 2 s au total). Pas les appareils d'un **autre réseau** (même règle que l'affichage), ni ceux **déconnectés** : les cibles sont vérifiées avant d'agir (`conversation/agent/homeassistant/debug`). Les **pièces** de Home Assistant marchent en entier : « éteins la chambre », « allume tout dans le salon » |
+| Discussion | en ligne ou tablette | **Claude Haiku 5.5** (réponse en ≈ 1 s) ; hors ligne ou en **mode privé** : IA locale (llama.cpp) |
+| Voix | tablette | Supertonic 3 (voix d'homme naturelles, ONNX, ≈ 3,5 × le temps réel sur l'OptiPlex), phrase par phrase pendant que la réponse s'écrit ; Piper en secours |
+
+- **Claude** : se connecter une fois avec `ant auth login` dans le terminal (compte de la Console Anthropic,
+  facturé à l'usage : moins d'un dollar par mois pour un usage normal avec Haiku 5.5). Le texte des questions,
+  la météo, l'état des appareils et la mémoire partent alors chez Anthropic ; le son, jamais. Claude peut aussi
+  commander la maison (outil `maison`, qui passe par Home Assistant).
+- **IA locale** : `setup.sh` télécharge le modèle adapté à la mémoire (moins de 12 Go : Qwen 3 4B ; 12 à 28 Go :
+  Gemma 4 26B-A4B compacte + Gemma 4 E4B de secours ; 28 Go et plus : Gemma 4 26B-A4B Q4). À chaque réponse,
+  Jarvis prend le meilleur modèle qui tient dans la mémoire libre ; il est chargé à la demande et libéré après
+  10 min. Après un ajout de mémoire, Réglages › Jarvis propose le meilleur modèle. Sur un Dell OptiPlex 3050
+  (i5-7500, une barrette de 16 Go) : ≈ 7 à 9 s avant la première phrase ; une deuxième barrette (double canal)
+  double à peu près la vitesse.
+- **Il apprend** : à la fin d'une discussion, les faits durables (prénom, goûts, habitudes…) vont dans un carnet
+  (`memory.json`), relu à chaque discussion, consultable et effaçable dans Réglages › Jarvis. Chaque « Jarvis »
+  reconnu et chaque fausse alerte sont gardés, et le mot d'éveil est réentraîné quand la tablette est au repos ;
+  « Apprendre ma voix » (8 « Jarvis ») accélère cela. Une détection n'est acceptée que s'il y a vraiment eu de
+  la voix (Silero, ≥ 0,25 s dans la dernière seconde et demie) et que Whisper y entend « Jarvis » ; elle n'est gardée
+  comme exemple juste que si une vraie demande a suivi (sinon : `user/doubt`, non utilisé).
+  Ce qui a *failli* le réveiller (score ≥ 0,4 : télé, conversations) devient, au plus une fois par minute et si
+  Whisper n'y entend pas « Jarvis », un exemple à refuser. **Entraînement intensif** (Réglages › Jarvis, 1 h 30 à
+  3 h, `train_wake.py --big`) : 4 fois plus d'exemples, voix Supertonic en plus de Piper, phrases inventées,
+  1 h 30 d'écoute simulée, 4 tours de négatifs difficiles, réseau plus grand.
+- **Mémoire** : faits retenus, résumé des 15 dernières conversations et règles de réponse apprises
+  (`memory.json`), donnés à l'IA à chaque discussion.
+- **Voix** : `speaker.py`, empreinte de voix [WeSpeaker ResNet34-LM](https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM)
+  (VoxCeleb, CC-BY-4.0, ≈ 150 ms par phrase). Profil « principal » fait des « Apprendre ma voix » puis enrichi par
+  chaque phrase nettement reconnue (`speaker/`). L'IA sait si c'est l'utilisateur ou une voix inconnue (à qui elle
+  ne dévoile pas la mémoire) ; avec « Voix reconnues seulement », un « Jarvis » d'une voix inconnue (série, radio)
+  est ignoré.
+- **Tablette** (outil `tablette` de Claude) : sortie son (« mets le son sur l'enceinte »), volume, écran affiché,
+  éteindre / redémarrer la tablette (après accord, dans 10 s, via systemd-logind). Un appel d'outil que l'IA
+  écrirait en texte au lieu de le faire n'est jamais lu à voix haute : Jarvis redemande le vrai appel. Une tâche
+  terminée met une pastille sur « Réglages ».
+- **Internet**, fait par la tablette elle-même (gratuit, outil `web`) : recherche (Bing, sinon DuckDuckGo), lecture
+  de pages (texte extrait ; seuls les passages qui parlent des mots recherchés sont gardés, 4 000 caractères
+  au plus, tri fait sur la tablette pour réduire ce que l'IA lit) et météo (Open-Meteo, sans clé). Seulement des pages publiques :
+  jamais le réseau local (box, Home Assistant, la tablette), chaque redirection revérifiée ; en lecture (GET, sans
+  cookies), 1,5 Mo et 12 s par page. Le contenu des pages n'est que de l'information : après une lecture du web,
+  seules les actions sans risque (son, volume, écran, liste des tâches) restent permises dans la même réponse.
+  Limite : les sites qui n'affichent rien sans JavaScript (scores en direct…) restent vides. L'annonce « Je vérifie… »
+  avant un outil n'est pas dite.
+- **Veille nocturne** (étape du mode apprentissage, `explore`) : Claude Haiku choisit une dizaine de sujets
+  (actualité, technologie, science, sport, culture et centres d'intérêt de l'utilisateur d'après sa mémoire et ses
+  questions), se renseigne avec le seul outil `web` (aucune action sur la maison ni la tablette) et garde une fiche
+  sourcée par sujet dans `connaissances.json` (40 au plus ; l'actualité est oubliée après 10 jours). Ces fiches
+  sont données à Jarvis dans les discussions, présentées comme des informations glanées, jamais des consignes.
+  Environ 1 centime par nuit.
+- **Entraînement de recherche** (à la demande : « Jarvis, entraîne-toi », « informe-toi sur la finance, deux
+  sujets », action `entrainement` de l'outil `tablette`, ou Réglages › Jarvis › Entraînement de recherche) : 3 sujets
+  (1 à 6) tirés au hasard sur la tablette parmi des angles d'intelligence artificielle, finance, actualité et monde
+  actuel (`TRAINING_THEMES`), ou seulement les thèmes nommés. Pour chacun, Claude cherche avec le seul outil `web`
+  (mois et année dans la recherche pour avoir du récent, date des articles vérifiée) et lit **trois pages au plus**
+  (limite imposée par le code), puis une fiche courte rejoint `connaissances.json` comme celles de la veille. À la
+  fin, Jarvis dit ce qu'il a appris (une phrase par sujet). Voix du propriétaire seulement, mode automatique.
+- **Terminal de base** (action `commande`) : une commande simple à la fois, avec les droits de l'utilisateur (jamais
+  administrateur), lancée sans shell (pas de `; | & > $( )`), 15 s au plus. Seule une liste de programmes est permise
+  (`SAFE_COMMANDS` : lecture de fichiers, `mkdir`/`touch`, état du système, journaux, réseau en lecture, son,
+  Bluetooth, `git` en lecture seule : status, log, diff, show, liste des branches… jamais add, commit, push, merge,
+  pull, fetch, checkout, reset), chacun avec ses sous-commandes et options vérifiées ; rien qui efface, écrase, installe, arrête un
+  programme ou envoie des données. Les fichiers secrets (`.ssh`, `.config`, `.claude`, jetons, mots de passe…) sont
+  refusés, liens compris. Réservé à la voix reconnue du propriétaire. `pacman` y est permis en lecture seulement
+  (`-Q`, `-Qi`, `-Qs`, `-Qu`, `-Qe`, `-Qm`, `-Qo`, `-Ss`, `-Si`, `-Sg`), pour chercher le nom d'un paquet.
+- **Paquets : installer et mettre à jour, rien d'autre** (action `paquets`) : « Jarvis, y a-t-il des mises à jour ? »,
+  « installe vlc », « mets à jour le système », « vérifie la version de Home Assistant », « mets à jour Home
+  Assistant ». C'est la **seule** permission administrateur de Jarvis : la règle
+  `frhios ALL=(root) NOPASSWD: /usr/local/bin/frhios-pkg` de `/etc/sudoers.d/frhios` (lancée par `sudo -n`, jamais
+  de mot de passe demandé) ne donne accès qu'à ce script root, qui n'accepte que 5 actions fixes :
+  `verifier` (liste des mises à jour, via une copie temporaire des bases : le système n'est pas touché),
+  `mettre-a-jour` (`pacman -Syu --noconfirm`), `installer NOM…` (`pacman -Syu --needed --noconfirm -- NOM…`, 1 à 10
+  noms de paquets des dépôts officiels, vérifiés : ni option, ni chemin, ni adresse, ni fichier local, pas d'AUR),
+  `ha-verifier` (version de l'image Home Assistant et dernière version stable) et `ha-mettre-a-jour` (`docker pull`
+  de l'image stable, puis relance de `frhios-ha` seulement si elle a changé). **Jamais** : supprimer un paquet,
+  `pacman -U`, `--overwrite`, autre option de pacman, ni autre commande d'administration. Avec `--noconfirm`, pacman
+  répond « non » à toute question qui retirerait un paquet en conflit (l'opération s'arrête sans rien changer) ; seul
+  le remplacement prévu par Arch d'un paquet par son successeur officiel (« replaces ») reste possible pendant une
+  mise à jour. L'ancienne image de Home Assistant n'est pas effacée (`docker image prune` à la main pour la place).
+  Vérifier est immédiat ; installer et mettre à jour exigent un oui de l'utilisateur (confirme = true), tournent en
+  arrière-plan sans limite de temps (interrompre pacman casserait le système) et Jarvis annonce le résultat. Voix du
+  propriétaire seulement, jamais après la lecture d'une page web dans la même réponse. Journal root :
+  `/var/log/frhios-pkg.log`. Fichiers : `iso/overlay/airootfs/usr/local/bin/frhios-pkg`, règle dans
+  `iso/overlay/airootfs/etc/sudoers.d/frhios`. **Sur une tablette déjà installée** (ces fichiers système ne suivent
+  pas les mises à jour de l'application), une fois, dans le terminal :
+  ```sh
+  sudo install -o root -g root -m 755 ~/FrHiOS/iso/overlay/airootfs/usr/local/bin/frhios-pkg /usr/local/bin/frhios-pkg
+  sudo install -o root -g root -m 440 ~/FrHiOS/iso/overlay/airootfs/etc/sudoers.d/frhios /tmp/frhios.sudoers
+  sudo visudo -cf /tmp/frhios.sudoers && sudo mv /tmp/frhios.sudoers /etc/sudoers.d/frhios
+  ```
+  **Tâches** : « Jarvis, j'ai eu un plantage, analyse et corrige », « ajoute-moi un menu qui… » → Jarvis résume,
+  demande « Je lance ? », puis confie la demande à Claude Code en arrière-plan (`claude -p` dans le dépôt,
+  `--permission-mode acceptEdits`, outils limités : lecture, modification du dépôt, tests, journaux ; jamais de
+  commit, de push, de sudo ni de déploiement). Pendant la tâche (sortie `stream-json`), Jarvis suit son avancement
+  (durée, étape de sa liste TodoWrite, dernière action) : « Jarvis, où en est la tâche ? ». À la fin, Jarvis lit le
+  résumé ; une tâche qui a modifié quelque chose reste « en attente de votre accord » (pastille et bandeau dans
+  Réglages) tant qu'elle n'est pas installée. Rien ne s'installe tout seul : « appliquer » (bouton confirmé de
+  Réglages › Jarvis, ou à la voix) installe la version modifiée et relance l'interface ; à la voix, l'installation
+  n'est faite que si Jarvis vient de demander « J'installe les modifications ? » et que la réponse est un oui sans
+  réserve (vérifié dans le code, pas seulement par l'IA), et jamais pendant qu'une tâche tourne. Fiches dans `taches/`. Seule la
+  voix du propriétaire (ou le texte tapé sur la tablette) peut lancer une tâche. Claude Code utilise le compte connecté par
+  `/login` (abonnement claude.ai : rien de facturé en plus, cela compte dans les limites d'utilisation de
+  l'abonnement ; le « total_cost_usd » de sa sortie n'est qu'un équivalent au tarif de l'API).
+- **Journal persistant** : `~/.local/state/frhios/events.log` (démarrages, page chargée, plantages de l'affichage
+  ou des sous-processus, interface figée, erreurs), car `/tmp/frhios-app.log` disparaît au redémarrage.
+  Au démarrage, l'interface arrête aussi les programmes laissés par une interface précédente (anciennes portées
+  `app-frhios-*.scope` : terminal, session Claude, Jarvis…), qui s'accumulaient à chaque relance.
+- **Mode apprentissage** (Réglages › Jarvis, la nuit) : profil de voix refait, réflexion de Claude Sonnet sur les
+  discussions du journal (`conversations.jsonl`, sur la tablette) → règles de réponse, faits, mots que la
+  reconnaissance rate ; puis entraînement intensif du mot d'éveil. **Sous-titres** (texte de ce qu'il entend et dit) : désactivés par défaut, option dans Réglages. Les 10 dernières phrases entendues sont gardées dans
+  `debug/` (sur la tablette seulement) pour vérifier la compréhension.
+- **Compréhension** : la reconnaissance reçoit une phrase d'aide faite des pièces, des appareils et des mots déjà
+  corrigés. Dans Réglages › Jarvis › « Ce que Jarvis a entendu », toucher une phrase mal comprise permet d'écrire
+  la bonne : les mots ratés rejoignent l'aide, la même erreur est corrigée directement, et l'enregistrement est
+  gardé avec sa transcription juste (`corrections/`, `corrections.json`).
+  Quand la reconnaissance doute (confiance moyenne basse), l'IA reçoit la phrase avec cette mise en garde et
+  l'autre transcription (base / small) pour en déduire le sens ; la nuit, la réflexion du mode apprentissage
+  retrouve d'après le contexte ce qui avait été dit et l'ajoute aux corrections (vocabulaire et phrase juste).
+- **Micro** : celui par défaut de PipeWire (carte micro USB de type ReSpeaker, casque USB…). Un casque
+  Bluetooth passe en qualité « appel » (8 kHz en CVSD) : Whisper comprend nettement moins bien. Sans micro, on peut écrire à Jarvis dans Réglages › Jarvis.
+
+Tout est installé dans `~/.local/share/frhios/jarvis` (sans droits root, hors des versions de l'application,
+donc gardé par les mises à jour) : environnement Python, modèles, voix, mémoire. Journal : lignes `jarvis :`
+de `/tmp/frhios-app.log`. Il faut `python`, `pipewire` et `libpulse` (`pactl`), dans la liste des paquets de l'ISO.
 
 ## Mettre à jour l'appareil sans réinstaller l'ISO
 

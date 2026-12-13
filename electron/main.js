@@ -25,9 +25,14 @@ const yt = SWAY ? new YoutubeWindow() : null;
 const { ExternalApps } = require('./external-apps');
 // Bluetooth (enceintes, casques, manettes…) : voir bluetooth.js
 const { Bluetooth, followBluetoothAudio } = require('./bluetooth');
+// Journal qui survit aux redémarrages, nettoyage des programmes d'une interface précédente : voir session-care.js
+const care = require('./session-care');
+process.on('uncaughtExceptionMonitor', (err) => care.event(`erreur non gérée (processus principal) : ${err?.stack || err}`));
 const bt = process.platform === 'linux' && !INSTALLER ? new Bluetooth() : null;
 let stopBtAudio = null; // enceinte / casque Bluetooth connecté : il devient la sortie audio
 const extApps = SWAY && !INSTALLER ? new ExternalApps() : null;
+const { Jarvis } = require('./jarvis');
+let jarvis = null; // assistant vocal (electron/jarvis.js), créé au démarrage (Linux, hors ISO d'installation)
 const PREFERRED_PORT = 38765; // port fixe : le localStorage (réglages, favoris) est lié à l'origine
 
 // Wayland si disponible, sinon X11
@@ -483,9 +488,30 @@ let localHA = null;
 function startLocalHA() {
   if (INSTALLER) return;
   localHA = new LocalHA(path.join(app.getPath('userData'), 'home-assistant.json'));
-  localHA.on('status', (st) => win?.webContents.send('ha:status', st));
+  localHA.on('status', (st) => {
+    win?.webContents.send('ha:status', st);
+    jarvis?.setHA(st.state === 'ready' ? { url: HA_URL, token: localHA.publicStatus().token } : null);
+  });
   localHA.start();
 }
+
+/* ------------------------- Jarvis (assistant vocal) ------------------------- */
+
+function startJarvis() {
+  if (INSTALLER || process.platform !== 'linux') return;
+  jarvis = new Jarvis(path.join(app.getPath('userData'), 'jarvis.json'));
+  jarvis.on('info', (info) => win?.webContents.send('jarvis:info', info));
+  jarvis.on('event', (ev) => win?.webContents.send('jarvis:event', ev));
+  const st = localHA?.publicStatus();
+  if (st?.state === 'ready') jarvis.setHA({ url: HA_URL, token: st.token });
+  jarvis.start();
+}
+
+ipcMain.handle('jarvis:info', (event) => (fromMainWindow(event) && jarvis ? jarvis.info() : null));
+ipcMain.handle('jarvis:set', (event, changes) => (fromMainWindow(event) && jarvis ? jarvis.set(changes) : null));
+ipcMain.handle('jarvis:cmd', (event, msg) => (fromMainWindow(event) && jarvis ? jarvis.command(msg) : false));
+ipcMain.handle('jarvis:install', (event, models) => (fromMainWindow(event) && jarvis ? jarvis.install(models === true)
+  : { ok: false, error: 'Indisponible' }));
 
 // Chaque appel renvoie { ok: true, result } ou { ok: false, error } (jamais d'exception vers l'interface)
 function haHandle(channel, fn) {
@@ -596,6 +622,7 @@ ipcMain.on('app:ready', (event) => {
   const file = process.env.FRHIOS_HEALTH;
   if (!fromMainWindow(event) || !file) return;
   try { fs.writeFileSync(file, `${Date.now()}\n`); } catch { /* dossier inaccessible : sans importance */ }
+  care.event('interface prête');
 });
 
 /* ------------------------- Installateur (ISO) ------------------------- */
@@ -692,6 +719,14 @@ async function createWindow() {
     extApps.start();
   }
   win.on('closed', () => { win = null; });
+  win.webContents.on('did-finish-load', () => care.event('page chargée'));
+  win.webContents.on('did-fail-load', (_e, code, desc) => care.event(`chargement de la page impossible : ${code} ${desc}`));
+  win.webContents.on('render-process-gone', (_e, d) => care.event(`plantage de l'affichage : ${d.reason} (code ${d.exitCode})`));
+  win.webContents.on('unresponsive', () => care.event('interface figée (ne répond plus)'));
+  win.webContents.on('responsive', () => care.event('interface de nouveau réactive'));
+  win.webContents.on('console-message', (e) => {
+    if (e.level === 'error') care.event(`erreur dans l'interface : ${e.message} (${e.sourceId}:${e.lineNumber})`);
+  });
   // Rendu logiciel (--disable-gpu : machine virtuelle ou carte sans 3D) : l'interface désactive les effets
   // coûteux (flou d'arrière-plan, animations du décor) pour rester fluide.
   const lite = app.commandLine.hasSwitch('disable-gpu');
@@ -707,14 +742,22 @@ async function createWindow() {
   }
 }
 
+app.on('child-process-gone', (_e, d) => {
+  if (d.reason !== 'clean-exit') care.event(`sous-processus ${d.type} arrêté : ${d.reason} (code ${d.exitCode})`);
+});
+
 app.whenReady().then(() => {
+  care.event(`démarrage de l'interface (${app.getAppPath()}${INSTALLER ? ', installateur' : ''})`);
+  if (process.platform === 'linux' && KIOSK && !INSTALLER) care.cleanupOldSessions();
   Menu.setApplicationMenu(null);
   if (process.platform === 'linux') unbindWifiProfiles().catch(() => {});
   if (bt) stopBtAudio = followBluetoothAudio();
   startLocalHA();
+  startJarvis();
   return createWindow();
 }).catch((err) => {
   console.error('Démarrage impossible :', err);
+  care.event(`démarrage impossible : ${err?.stack || err}`);
   app.quit();
 });
 
@@ -722,4 +765,4 @@ app.on('second-instance', () => {
   if (win) { if (win.isMinimized()) win.restore(); win.focus(); }
 });
 app.on('window-all-closed', () => app.quit());
-app.on('before-quit', () => { yt?.destroy(); extApps?.stop(); stopBtAudio?.(); localHA?.stop(); });
+app.on('before-quit', () => { care.event('arrêt de l\'interface'); yt?.destroy(); extApps?.stop(); stopBtAudio?.(); localHA?.stop(); jarvis?.stop(); });

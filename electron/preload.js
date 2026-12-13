@@ -82,6 +82,15 @@ contextBridge.exposeInMainWorld('frhios', {
     disconnect: (mac) => ipcRenderer.invoke('bt:disconnect', mac),
     remove: (mac) => ipcRenderer.invoke('bt:remove', mac),
   },
+  // Assistant vocal (electron/jarvis.js)
+  jarvis: {
+    info: () => ipcRenderer.invoke('jarvis:info'),
+    onInfo: (cb) => { ipcRenderer.on('jarvis:info', (_e, info) => cb(info)); },
+    onEvent: (cb) => { ipcRenderer.on('jarvis:event', (_e, ev) => cb(ev)); },
+    set: (changes) => ipcRenderer.invoke('jarvis:set', changes),
+    cmd: (msg) => ipcRenderer.invoke('jarvis:cmd', msg),
+    install: (models) => ipcRenderer.invoke('jarvis:install', models),
+  },
   wifi: {
     status: () => ipcRenderer.invoke('wifi:status'),
     scan: () => ipcRenderer.invoke('wifi:scan'),

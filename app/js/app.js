@@ -439,6 +439,15 @@ function settingsView() {
         <button class="btn" data-action="open-bluetooth">Gérer</button>
       </div>` : ''}
 
+      ${window.frhios?.jarvis ? `${jvTaskNotice()}<div class="switch-row">
+        <span>Jarvis <span class="muted">(assistant vocal : « Jarvis, allume… », discussions)</span></span>
+        <button class="btn" data-action="open-jarvis">${jv?.installed ? 'Gérer' : 'Installer'}</button>
+      </div>
+      ${jv?.installed ? `<div class="switch-row">
+        <span>Parler à Jarvis <span class="muted">(lance une conversation, comme en disant « Jarvis »)</span></span>
+        <button class="btn primary" data-action="jv-talk">Parler</button>
+      </div>` : ''}` : ''}
+
       ${backend?.networks ? `<div class="switch-row">
         <span>Réseaux <span class="muted">(quels appareils apparaissent sur quel réseau)</span></span>
         <button class="btn" data-action="open-networks">Gérer</button>
@@ -583,6 +592,297 @@ function bluetoothView() {
     </div>`;
 }
 
+/* ---- Jarvis, l'assistant vocal (electron/jarvis.js, electron/jarvis/jarvis.py) ---- */
+let jv = null;                 // { installed, installing, running, state, status, memory, settings }
+const jvLive = { heard: '', reply: '' };   // dernière phrase entendue / réponse en cours (bulle)
+let jvEnroll = null;           // apprentissage de la voix : { step, total, phase }
+let jvTrain = null;            // réentraînement du mot d'éveil en cours : { step, ... }
+let jvWeb = null;              // entraînement de recherche en cours : { n, total, theme }
+let jvForgetAll = false;
+let jvHeard = [];          // dernières phrases entendues (pour les corriger)
+let jvFixing = null;       // phrase en cours de correction
+let jvTasks = [];          // tâches confiées à Claude Code par Jarvis
+let jvApplyAsk = false;
+let jvHistory = false;     // page Jarvis : historique de toutes les tâches au lieu des seules tâches en cours
+const JV_ACTIVE = ['listening', 'thinking', 'speaking'];
+const JV_MODELS = {
+  'gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf': 'Gemma 4 26B (haute qualité, 17 Go)',
+  'gemma-4-26B-A4B-it-UD-IQ3_XXS.gguf': 'Gemma 4 26B (compacte, 11 Go)',
+  'gemma-4-E4B_q4_0-it.gguf': 'Gemma 4 E4B (5 Go)',
+  'Qwen3-4B-Instruct-2507-Q4_K_M.gguf': 'Qwen 3 4B (2,4 Go)',
+};
+const jvModel = (f) => JV_MODELS[f] || f;
+const JV_TRAIN = {
+  'début': 'Démarrage', voix: 'Préparation des voix', jarvis: 'Fabrication des « Jarvis »', phrases: 'Phrases sans « Jarvis »',
+  enregistrements: 'Ajout de tes enregistrements', extraits: 'Préparation des extraits', empreintes: 'Analyse des sons',
+  validation: 'Vérification', ecoute: 'Écoute de longues conversations', negatifs_difficiles: 'Correction des fausses alertes',
+  resultat: 'Derniers réglages', mot: 'Préparation', reflexion: 'Claude relit vos discussions', info: 'Préparation des voix',
+  veille: 'Jarvis se renseigne sur Internet',
+};
+
+function jarvisBubble() {
+  const el = $('#jarvis-overlay');
+  if (!el) return;
+  const enrolling = jvEnroll && !['fini', 'annule'].includes(jvEnroll.phase);
+  const st = jv?.state;
+  const active = enrolling || JV_ACTIVE.includes(st);
+  el.hidden = !active;
+  $('#btn-jarvis')?.classList.toggle('active', Boolean(active));
+  if (!active) return;
+  let label = '';
+  let text = '';
+  if (enrolling) {
+    label = jvEnroll.phase === 'silence' ? 'Silence, j’écoute la pièce…'
+      : jvEnroll.phase === 'rien' ? 'Je n’ai rien entendu, recommence'
+      : `Dis « Jarvis » (${jvEnroll.step}/${jvEnroll.total})`;
+  } else {
+    label = { listening: 'Je vous écoute…', thinking: 'Je réfléchis…', speaking: 'Jarvis' }[st];
+    // texte de ce qui est dit : seulement si l'option « Sous-titres » est activée (sinon, juste la voix et l'orbe)
+    if (jv?.settings?.subtitles) text = st === 'speaking' ? jvLive.reply : jvLive.heard;
+  }
+  el.className = `jarvis-overlay ${enrolling ? 'listening' : st}`;
+  el.innerHTML = `<div class="jv-orb"></div><div class="jv-text"><div class="jv-label">${esc(label)}</div>
+    ${text ? `<div class="jv-say">${esc(text)}</div>` : ''}</div>
+    <button class="btn small" data-action="jv-cancel">Arrêter</button>`;
+}
+
+function jarvisView() {
+  const head = `<div class="title-row"><h1>Jarvis</h1><button class="btn" data-action="nav" data-view="settings">Réglages</button></div>`;
+  if (!jv) return `${head}<div class="empty">Chargement…</div>`;
+  const inst = jv.installing;
+  if (inst) {
+    return `${head}<div class="remote"><div class="card"><h3>Installation</h3>
+      <p><strong>Étape ${inst.step}/${inst.total}</strong> · ${esc(inst.label)}</p>
+      ${inst.log ? `<p class="hint">${esc(inst.log)}</p>` : ''}
+      <p class="hint">Tu peux continuer à utiliser la tablette pendant ce temps. L’entraînement du mot « Jarvis » prend 10 à 20 minutes.</p></div></div>`;
+  }
+  if (!jv.installed) {
+    return `${head}<div class="remote"><div class="card"><h3>Assistant vocal</h3>
+      <p>Dis « Jarvis » : il t’écoute, allume ou éteint les appareils, et discute avec toi. Tout le son reste sur la tablette ;
+      pour les vraies discussions, il utilise Claude (en ligne) si tu es connecté, sinon une IA locale.</p>
+      <p class="hint">Téléchargement d’environ 6 à 20 Go selon la mémoire de l’appareil (IA locale comprise), puis entraînement du mot « Jarvis » sur la tablette.</p>
+      <div class="row"><button class="btn primary" data-action="jv-install">Installer Jarvis</button></div></div></div>`;
+  }
+  const S = jv.settings;
+  const st = jv.status || {};
+  const seg = (key, opts) => `<div class="seg jv-seg">${opts.map(([v, l]) => `<button data-action="jv-set" data-key="${key}" data-value='${esc(JSON.stringify(v))}' class="${S[key] === v ? 'active' : ''}">${esc(l)}</button>`).join('')}</div>`;
+  // réglage : titre et explication à gauche, choix à droite (en dessous sur écran étroit)
+  const opt = (label, note, body) => `<div class="jv-opt"><div class="jv-opt-text"><strong>${label}</strong>${note ? `<span>${note}</span>` : ''}</div>${body}</div>`;
+  const section = (title, body) => `<section class="jv-section"><h3>${title}</h3>${body}</section>`;
+  const cloud = st.cloud || {};
+  const wake = st.wake;
+  const users = st.userSamples || { pos: 0, neg: 0 };
+  const on = S.enabled && jv.running;
+  const stateText = jvStateText();
+  const train = jvTrain && jvTrain.step !== 'fini' && jvTrain.step !== 'echec';
+  const facts = jv.memory || [];
+  const sug = st.suggest;
+  const check = (ok, title, text) => `<div class="jv-check ${ok === true ? 'ok' : ok === false ? 'bad' : ''}"><i></i><div><strong>${title}</strong><span>${text}</span></div></div>`;
+  const local = st.local || {};
+  const VOICES = [['st:M2', 'Grave', 'posée, par défaut'], ['st:M5', 'Très grave', 'profonde'], ['st:M3', 'Posée', 'médium'],
+    ['st:M4', 'Claire', 'plus jeune'], ['st:M1', 'Vive', 'énergique'], ['upmc:1', 'Robot', 'l’ancienne, rapide']];
+  return `${head}
+    <div class="jv-page">
+      <div class="card jv-hero ${on ? esc(jv.state || '') : 'off'}">
+        <div class="jv-hero-top">
+          <div class="jv-orb"></div>
+          <div class="jv-hero-text"><strong>${esc(stateText)}</strong>
+            <span>${on ? (jvLive.heard && S.subtitles ? `Dernière phrase : « ${esc(jvLive.heard)} »` : 'Dites « Jarvis », ou touchez « Parler ».') : 'Jarvis n’écoute pas.'}</span></div>
+          <button class="btn ${S.enabled ? '' : 'primary'}" data-action="jv-set" data-key="enabled" data-value="${!S.enabled}">${S.enabled ? 'Désactiver' : 'Activer'}</button>
+        </div>
+        ${on ? `<div class="jv-hero-actions">
+          <button class="btn primary jv-talk" data-action="jv-listen">${icons.mic} Parler</button>
+          <input class="text-input" id="jv-text" type="text" autocomplete="off" placeholder="Ou écrivez-lui…">
+          <button class="btn" data-action="jv-send">Envoyer</button></div>` : ''}
+      </div>
+
+      <div class="card">
+        ${section('État', `<div class="jv-checks">
+          ${check(Boolean(st.mic), 'Micro', st.mic ? 'il entend' : 'aucun micro ne répond')}
+          ${check(Boolean(wake), 'Mot « Jarvis »', wake ? `entraîné le ${esc(wake.date || '?')}${wake.jarvis_utilisateur ? ` · ${wake.jarvis_utilisateur} de votre voix` : ''}` : 'pas encore entraîné')}
+          ${check(S.mode === 'local' ? undefined : cloud.ok, 'Claude (en ligne)', S.mode === 'local' ? 'non utilisé (mode privé)' : cloud.ok ? 'connecté' : cloud.ok === false ? esc(cloud.error) : 'vérification…')}
+          ${check(local.models?.length ? true : false, 'IA locale', local.models?.length ? `${esc(jvModel(local.next))}${local.running ? ' · chargée' : ''}` : 'aucun modèle')}
+          ${st.home === false ? check(false, 'Home Assistant', 'pas encore prêt') : ''}
+        </div>
+        <div class="jv-foot">${st.ram ? `<span class="muted">Mémoire : ${st.ram.total} Go, ${st.ram.available} Go libres</span>` : '<span></span>'}
+          <button class="btn small" data-action="jv-check">Revérifier</button></div>
+        ${sug ? `<div class="hint notice">${sug.ram} Go de mémoire : une meilleure IA locale tient maintenant (${esc(jvModel(sug.model))}).
+          <div class="row"><button class="btn primary" data-action="jv-models">Télécharger la meilleure IA locale</button></div></div>` : ''}`)}
+      </div>
+
+      <div class="card">
+        ${section('Voix', `<div class="jv-voices">${VOICES.map(([v, l, d]) => `<button class="jv-voice ${S.voice === v ? 'active' : ''}" data-action="jv-voice" data-value="${v}">
+            <span class="jv-voice-play">${icons.play}</span><strong>${l}</strong><span>${d}</span></button>`).join('')}</div>
+          <p class="hint">Toucher une voix la choisit et la fait entendre.</p>
+          ${opt('Sous-titres', 'afficher le texte de ce que Jarvis entend et dit', seg('subtitles', [[false, 'Non'], [true, 'Oui']]))}
+          ${opt('Jarvis vous appelle', '', seg('address', [['Monsieur', 'Monsieur'], ['Madame', 'Madame'], ['Sir', 'Sir'], ['', 'Rien']]))}`)}
+      </div>
+
+      <div class="card">
+        ${section('Discussion', `
+          ${opt('Intelligence', 'pour les vraies discussions', seg('mode', [['auto', 'Claude'], ['local', 'Privé (local)']]))}
+          ${S.mode === 'auto' ? opt('Modèle Claude', 'Haiku répond plus vite', seg('cloudModel', [['claude-haiku-5-5', 'Haiku 5.5'], ['claude-sonnet-5-5', 'Sonnet 5.5']])) : ''}
+          ${opt('Compréhension', 'automatique : rapide, et plus précise en cas de doute', seg('whisper', [['auto', 'Auto'], ['base', 'Rapide'], ['small', 'Précise']]))}
+          ${opt('Écoute après une réponse', 'si la conversation continue', seg('followup', [[5, '5 s'], [8, '8 s'], [12, '12 s']]))}
+          ${opt('Autres sons pendant Jarvis', 'musique, vidéos…', seg('duck', [[5, '5 %'], [15, '15 %'], [30, '30 %']]))}`)}
+      </div>
+
+      <div class="card">
+        ${section('Mot d’éveil', `
+          ${opt('Sensibilité', 'haute : réagit plus facilement, mais se trompe plus', seg('threshold', [[0.9, 'Basse'], [0.8, 'Normale'], [0.65, 'Haute']]))}
+          <p class="hint">Jarvis apprend votre voix tout seul (${users.pos} « Jarvis » et ${users.neg} sons à refuser gardés, dont ce
+            qui a failli le réveiller : télé, conversations…), puis se réentraîne quand la tablette est au repos et silencieuse.
+            Pour aller plus vite, dites-lui « Jarvis » 8 fois.</p>
+          ${train ? `<div class="jv-progress"><strong>Réentraînement…</strong> ${esc(JV_TRAIN[jvTrain.step] || jvTrain.step)}
+              ${jvTrain.total ? `<div class="jv-bar"><i style="width:${Math.round((100 * jvTrain.fait) / jvTrain.total)}%"></i></div>` : ''}</div>`
+            : `<div class="row-btns"><button class="btn primary" data-action="jv-enroll" ${jv.running ? '' : 'disabled'}>Apprendre ma voix</button>
+              <button class="btn" data-action="jv-retrain" ${jv.running ? '' : 'disabled'}>Réentraîner</button></div>
+              ${opt('Mode apprentissage (la nuit)', `2 à 3 h, tablette au repos : refait le profil de votre voix, fait relire vos
+                discussions par Claude pour mieux vous répondre (${st.rules || 0} règles apprises), puis entraîne en profondeur le mot
+                « Jarvis » (voix naturelles, 4 fois plus d’exemples). En pause dès qu’un son joue.${wake?.intensif ? ' Dernier : ' + esc(wake.date || '?') + '.' : ''}`,
+                `<button class="btn primary" data-action="jv-learn" ${jv.running ? '' : 'disabled'}>Lancer</button>`)}
+              ${opt('Entraînement de recherche', jvWeb
+                ? `en cours${jvWeb.total ? ` : sujet ${jvWeb.n} sur ${jvWeb.total} (${esc(jvWeb.theme || '')})` : ''}…`
+                : `quelques minutes : 3 sujets tirés au hasard (IA, finance, actualité, monde actuel), 3 pages lues au plus
+                  par sujet, une fiche courte retenue pour chacun, puis Jarvis dit ce qu’il a appris. Aussi à la voix :
+                  « Jarvis, entraîne-toi sur la finance ».`,
+                `<button class="btn" data-action="jv-webtrain" ${jv.running && !jvWeb ? '' : 'disabled'}>Lancer</button>`)}`}
+          ${opt('Voix reconnues seulement', st.voice ? `ignore un « Jarvis » dit par une voix inconnue (série, radio…). Votre voix : ${st.voice.n} extraits appris`
+            : 'votre voix n’est pas encore apprise (« Apprendre ma voix »)', seg('voiceOnly', [[true, 'Oui'], [false, 'Non']]))}
+          ${opt('Couper la parole à Jarvis', st.voice ? 'pendant qu’il parle, il se tait dès qu’il reconnaît votre voix, et vous écoute'
+            : 'possible une fois votre voix apprise (« Apprendre ma voix ») : c’est elle qui la distingue de sa propre voix', seg('bargeIn', [[true, 'Oui'], [false, 'Non']]))}`)}
+      </div>
+
+      <div class="card">
+        ${section('Tâches en arrière-plan', `
+          <p class="hint">Demandez à Jarvis d’analyser ou de modifier la tablette (« Jarvis, j’ai eu un plantage, analyse et
+            corrige », « ajoute-moi un menu qui… ») : il confie la tâche à Claude Code, qui travaille sans vous déranger.
+            Rien n’est installé avant « Appliquer » (l’interface redémarre), et rien n’est envoyé sur GitHub.</p>
+          ${(() => {
+            const shown = jvHistory ? jvTasks : jvTasks.filter(jvCurrent);
+            return `${shown.length ? `<div class="jv-facts">${shown.map(jvTaskCard).join('')}</div>`
+              : `<p class="hint">${jvHistory ? 'Aucune tâche pour l’instant.' : 'Aucune tâche en cours.'}</p>`}
+            <div class="row">
+              ${!jvHistory && jvTasks.some(jvPending) && !jvTasks.some((t) => t.etat === 'en cours') ? (jvApplyAsk
+                ? '<button class="btn primary" data-action="jv-apply">Appliquer et redémarrer l’interface</button><button class="btn" data-action="jv-apply-cancel">Annuler</button>'
+                : '<button class="btn" data-action="jv-apply-ask">Appliquer les modifications…</button>') : ''}
+              ${jvTasks.length ? `<button class="btn" data-action="jv-history">${jvHistory ? 'Tâches en cours'
+                : `Historique (${jvTasks.length})`}</button>` : ''}</div>`;
+          })()}`)}
+      </div>
+
+      <div class="card">
+        ${section('Ce que Jarvis a entendu', `
+          <p class="hint">Une phrase mal comprise ? Touchez-la et écrivez ce que vous avez vraiment dit : Jarvis apprend vos mots
+            et ne refera plus la même erreur.</p>
+          ${jvHeard.length ? `<div class="jv-facts">${jvHeard.map((h) => jvFixing === h.id
+            ? `<div class="jv-fact jv-fixing"><input class="text-input" id="jv-fix" type="text" autocomplete="off" value="${esc(h.text)}">
+                <button class="btn small primary" data-action="jv-fix-save" data-id="${esc(h.id)}">Enregistrer</button>
+                <button class="btn small" data-action="jv-fix-cancel">Annuler</button></div>`
+            : `<button class="jv-fact jv-heard" data-action="jv-fix" data-id="${esc(h.id)}"><span>« ${esc(h.text)} »</span>
+                <span class="muted">${h.fixed ? '✓ corrigée' : `${esc(h.id.slice(9, 11))}:${esc(h.id.slice(11, 13))} · Corriger`}</span></button>`).join('')}</div>`
+            : '<p class="hint">Rien pour l’instant.</p>'}`)}
+      </div>
+
+      <div class="card">
+        ${section('Mémoire', `
+          ${opt('Ce que Jarvis retient', 'gardé sur la tablette ; envoyé à Claude avec vos questions', seg('memory', [[true, 'Retenir'], [false, 'Rien']]))}
+          ${facts.length ? `<div class="jv-facts">${facts.map((f, i) => `<div class="jv-fact"><span>${esc(f.text)}</span>
+            <button class="btn small" data-action="jv-forget" data-index="${i}" aria-label="Oublier">✕</button></div>`).join('')}</div>
+            <div class="row">${jvForgetAll
+              ? '<button class="btn primary danger-fill" data-action="jv-forget-all">Tout oublier</button><button class="btn" data-action="jv-forget-cancel">Annuler</button>'
+              : '<button class="btn" data-action="jv-forget-ask">Tout oublier…</button>'}</div>`
+            : '<p class="hint">Rien pour l’instant : il retiendra votre prénom, vos goûts, vos habitudes…</p>'}`)}
+      </div>
+    </div>`;
+}
+
+function jvStateText() {
+  const S = jv.settings;
+  return !S.enabled ? 'Désactivé' : !jv.running ? 'Arrêté'
+    : { loading: 'Démarrage…', idle: 'À l’écoute de « Jarvis »', listening: 'Je vous écoute…', thinking: 'Je réfléchis…', speaking: 'Je parle…' }[jv.state] || jv.state;
+}
+
+// en-tête de la page Jarvis mis à jour en place (un nouveau rendu effacerait le texte en cours de saisie)
+function jvHeroUpdate() {
+  const hero = view === 'jarvis' && $('.jv-hero');
+  if (!hero || !jv?.settings) return;
+  const on = jv.settings.enabled && jv.running;
+  hero.className = `card jv-hero ${on ? jv.state || '' : 'off'}`;
+  const t = hero.querySelector('.jv-hero-text strong');
+  if (t) t.textContent = jvStateText();
+  const sub = hero.querySelector('.jv-hero-text span');
+  if (sub && on && jvLive.heard && jv.settings.subtitles) sub.textContent = `Dernière phrase : « ${jvLive.heard} »`;
+}
+
+async function jvRefresh() {
+  try { jv = await window.frhios.jarvis.info(); } catch { jv = null; }
+  renderJarvisBtn();
+  if (view === 'jarvis') render();
+}
+
+function renderJarvisBtn() {
+  const b = $('#btn-jarvis');
+  if (!b) return;
+  b.hidden = !(jv?.installed && jv.running && jv.settings?.enabled);
+  jarvisBubble();
+}
+
+// Jarvis ne commande et n'évoque pas les appareils liés à un autre réseau (même règle que l'affichage, sans
+// « Tout afficher ») ; il écarte lui-même ceux qui sont déconnectés.
+let jvScopeSent = '';
+function jvSendScope() {
+  if (!window.frhios?.jarvis || !backend || network === undefined) return;
+  const ids = backend.getEntities().filter((e) => !visibleOnNetwork(e, network)).map((e) => e.id).sort();
+  const key = ids.join(',');
+  if (key === jvScopeSent) return;
+  jvScopeSent = key;
+  window.frhios.jarvis.cmd({ cmd: 'scope', hidden: ids });
+}
+
+function onJarvisEvent(ev) {
+  if (ev.ev === 'state') {
+    if (jv) jv.state = ev.state;
+    if (ev.state === 'listening' && ev.trigger) { jvLive.heard = ''; jvLive.reply = ''; }
+  } else if (ev.ev === 'heard') { jvLive.heard = ev.text; jvLive.reply = ''; }
+  else if (ev.ev === 'reply') { jvLive.reply = ev.reset ? '' : jvLive.reply + (ev.delta || ''); }
+  else if (ev.ev === 'heardlist') {
+    jvHeard = Array.isArray(ev.items) ? ev.items : [];
+    if (view === 'jarvis' && !jvFixing && document.activeElement?.id !== 'jv-text') render();
+  } else if (ev.ev === 'enroll') {
+    jvEnroll = ev;
+    if (ev.phase === 'fini') toast('Merci ! Jarvis réapprend ta voix (quelques minutes)');
+  } else if (ev.ev === 'ui') {
+    // Jarvis ouvre un écran (« Jarvis, ouvre les réglages »)
+    if (VIEWS[ev.view]) setView(ev.view);
+  } else if (ev.ev === 'tasks') {
+    const before = jvTasks.find((t) => t.etat === 'en cours');
+    jvTasks = Array.isArray(ev.items) ? ev.items : [];
+    const now = before && jvTasks.find((t) => t.id === before.id);
+    if (now && now.etat !== 'en cours') {
+      toast(now.etat !== 'finie' ? 'La tâche de Jarvis a échoué'
+        : jvPending(now) ? 'Tâche de Jarvis terminée : elle attend votre accord (Réglages)' : 'Tâche de Jarvis terminée (Réglages › Jarvis)');
+    }
+    if (view === 'jarvis') jvTaskMarkSeen();
+    renderNav();
+    if ((view === 'jarvis' && !jvFixing && document.activeElement?.id !== 'jv-text') || (view === 'settings' && jvTaskNoticeChanged())) render();
+  } else if (ev.ev === 'webtrain') {
+    jvWeb = ev.done === undefined && !ev.refused ? ev : null;
+    if (ev.refused) toast(ev.refused);
+    else if (ev.done !== undefined) toast(`Entraînement de Jarvis terminé : ${ev.done} sujet${ev.done > 1 ? 's' : ''} appris`);
+    if (view === 'jarvis') render();
+  } else if (ev.ev === 'learn') {
+    jvTrain = { step: ev.step === 'voix' ? 'voix' : ev.step };
+    if (view === 'jarvis') render();
+  } else if (ev.ev === 'train') {
+    jvTrain = ev;
+    if (ev.step === 'fini') toast('Mot d’éveil mis à jour');
+    if (view === 'jarvis') render();
+  }
+  jvHeroUpdate();
+  jarvisBubble();
+}
+
 async function btRefresh() {
   try { bt = await window.frhios.bluetooth.state(); } catch { bt = { available: false }; }
   if (view === 'bluetooth') render();
@@ -665,6 +965,7 @@ function leaveAppView() {
 
 const VIEWS = {
   home: homeView, devices: devicesView, tv: tvView, settings: settingsView, networks: networksView, bluetooth: bluetoothView, app: appPageHTML,
+  jarvis: jarvisView,
   setup: () => '<div id="setup-box"></div>',
 };
 
@@ -767,10 +1068,16 @@ function closeSheet() { sheetId = null; powerOpen = false; renderSheet(); render
 /* ============================== Rendu ============================== */
 
 let updateAvailable = false;     // une nouvelle version de l'application est disponible
+// Pastille sur « Réglages » : bleue quand une tâche de Jarvis attend l'accord de l'utilisateur, dorée sinon
+// (mise à jour disponible, tâche terminée pas encore vue)
+function settingsBadge() {
+  if (jvTasks.some(jvPending)) return ' badge info';
+  return updateAvailable || jvTaskUnseen() ? ' badge' : '';
+}
 function renderNav() {
   $('#nav').innerHTML = visibleNav().map((n) => n.id === 'spacer'
     ? '<div class="spacer"></div>'
-    : `<button data-action="nav" data-view="${n.id}" class="${n.id === view ? 'active' : ''}${n.id === 'settings' && updateAvailable ? ' badge' : ''}"
+    : `<button data-action="nav" data-view="${n.id}" class="${n.id === view ? 'active' : ''}${n.id === 'settings' ? settingsBadge() : ''}"
                ${n.id === view ? 'aria-current="page"' : ''}>${n.icon}<span>${n.label}</span></button>`).join('');
 }
 
@@ -794,8 +1101,79 @@ function render() {
   tickClock();
 }
 
+// Pastille sur « Réglages » quand une tâche de Jarvis s'est terminée et n'a pas encore été vue (page Jarvis)
+function jvTaskUnseen() {
+  const done = jvTasks.find((t) => t.etat !== 'en cours');
+  let seen = '';
+  try { seen = localStorage.getItem('jvTaskSeen') || ''; } catch { /* stockage indisponible */ }
+  return Boolean(done && done.id > seen);
+}
+// Tâche finie qui a modifié la tablette, pas encore installée : elle attend l'accord de l'utilisateur
+function jvPending(t) { return t.etat === 'finie' && Boolean(t.modifie) && !t.applique; }
+// Tâche encore « en cours » pour l'utilisateur : elle travaille, ou ses modifications attendent son accord
+function jvCurrent(t) { return t.etat === 'en cours' || jvPending(t); }
+// Date complète d'une tâche, tirée de son identifiant (AAAAMMJJ-HHMMSS) : « 13/12/2026 à 14 h 05 »
+function jvTaskDate(t) {
+  const m = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})/.exec(t.id || '');
+  return m ? `${m[3]}/${m[2]}/${m[1]} à ${m[4]} h ${m[5]}` : (t.debut || '');
+}
+function jvTaskCard(t) {
+  return `<div class="jv-task">
+    <div class="jv-task-head"><strong>${esc(t.demande.length > 140 ? `${t.demande.slice(0, 140)}…` : t.demande)}</strong>
+      <span class="jv-task-state ${t.etat === 'finie' ? 'ok' : t.etat === 'échec' ? 'bad' : ''}">${esc(t.etat)}</span></div>
+    <span class="muted">${jvHistory ? `Le ${esc(jvTaskDate(t))}${t.fin ? `, terminée le ${esc(t.fin)}` : ''}`
+      : `${esc(t.debut)}${t.fin ? ` → ${esc(t.fin)}` : ''}`}${jvPending(t) ? ' · en attente de votre accord'
+      : t.applique ? ` · installée le ${esc(t.applique)}` : ''}</span>
+    ${t.etat === 'en cours' ? `<p class="muted">${esc(jvProgressText(t))}</p>` : ''}
+    ${t.resultat ? `<p>${esc(t.resultat)}</p>` : ''}</div>`;
+}
+
+// Où en est une tâche en cours (avancement envoyé par Jarvis toutes les quelques secondes)
+function jvProgressText(t) {
+  const av = t.avancement || {};
+  const mins = t.debut_ts ? Math.max(0, Math.round((Date.now() / 1000 - t.debut_ts) / 60)) : null;
+  const parts = [mins === null ? 'En cours' : `En cours depuis ${mins} min`];
+  if (av.plan?.total) parts.push(`étape ${Math.min(av.plan.fait + 1, av.plan.total)} sur ${av.plan.total}${av.plan.actuel ? ` : ${av.plan.actuel}` : ''}`);
+  if (av.actions) parts.push(`${av.actions} action${av.actions > 1 ? 's' : ''}, en ce moment : ${av.etape || '…'}`);
+  return parts.join(' · ');
+}
+
+// Bandeau en haut des Réglages : tâche en cours, ou modifications qui attendent l'accord de l'utilisateur
+let jvNoticeShown = '';
+function jvTaskNotice() {
+  const n = jvTasks.filter(jvPending).length;
+  const running = jvTasks.some((t) => t.etat === 'en cours');
+  jvNoticeShown = `${n}/${running}`;
+  if (!n && !running) return '';
+  return `<div class="hint notice">${n
+    ? `${n > 1 ? `${n} tâches de Jarvis sont terminées et attendent` : 'Une tâche de Jarvis est terminée et attend'} votre accord :
+       rien n’est installé tant que vous ne l’avez pas confirmé (bouton « Appliquer » sur la page Jarvis, ou à la voix :
+       « Jarvis, installe les modifications », puis « oui »).`
+    : 'Jarvis a une tâche en cours en arrière-plan (« Jarvis, où en est la tâche ? »).'}
+    <div class="row"><button class="btn${n ? ' primary' : ''}" data-action="open-jarvis">Voir</button></div></div>`;
+}
+function jvTaskNoticeChanged() {
+  const n = jvTasks.filter(jvPending).length;
+  const running = jvTasks.some((t) => t.etat === 'en cours');
+  return `${n}/${running}` !== jvNoticeShown && !['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName);
+}
+
+function jvTaskMarkSeen() {
+  const done = jvTasks.find((t) => t.etat !== 'en cours');
+  if (done) try { localStorage.setItem('jvTaskSeen', done.id); } catch { /* ignoré */ }
+}
+
+// Tâches et phrases entendues : Jarvis les envoie à son démarrage, souvent avant que la page soit chargée (alors
+// perdues). La page les redemande elle-même : à son chargement, quand Jarvis démarre, à l'ouverture de sa page.
+function jvAskLists() {
+  if (!window.frhios?.jarvis) return;
+  window.frhios.jarvis.cmd({ cmd: 'tasks' });
+  window.frhios.jarvis.cmd({ cmd: 'heard' });
+}
+
 function setView(v) {
   view = v;
+  if (v === 'jarvis') { jvTaskMarkSeen(); jvAskLists(); }
   try { history.replaceState(null, '', `#${v}`); } catch { /* ignoré */ }
   renderNav();
   render();
@@ -1012,6 +1390,79 @@ const ACTIONS = {
     netCall(() => backend.deleteNetwork(el.dataset.net));
   },
   'net-forget-cancel': () => { netForget = null; render(); },
+  'open-jarvis': () => { jvForgetAll = false; jvHistory = false; setView('jarvis'); jvRefresh(); window.frhios.jarvis.cmd({ cmd: 'status' }); },
+  'jv-install': async () => {
+    const r = window.frhios.jarvis.install(false);
+    jvRefresh();
+    const res = await r;
+    toast(res.ok ? 'Jarvis est installé : dis « Jarvis » !' : `Installation : ${res.error}`);
+    jvRefresh();
+  },
+  'jv-models': async () => {
+    const r = window.frhios.jarvis.install(true);
+    jvRefresh();
+    const res = await r;
+    toast(res.ok ? 'Nouvelle IA locale installée' : `Téléchargement : ${res.error}`);
+    jvRefresh();
+  },
+  'jv-set': async (el) => {
+    let v; try { v = JSON.parse(el.dataset.value); } catch { return; }
+    jv = await window.frhios.jarvis.set({ [el.dataset.key]: v });
+    renderJarvisBtn(); render();
+  },
+  'jv-listen': () => { window.frhios.jarvis.cmd({ cmd: 'listen' }); },
+  'jv-voice': async (el) => {
+    const voice = el.dataset.value;
+    jv = await window.frhios.jarvis.set({ voice });
+    render();
+    window.frhios.jarvis.cmd({ cmd: 'preview', voice });
+  },
+  // bouton « Parler à Jarvis » des Réglages : ouvre la conversation comme si on avait dit « Jarvis »
+  'jv-talk': () => {
+    if (!(jv?.running && jv.settings?.enabled)) { toast('Jarvis est en pause : activez-le dans Réglages › Jarvis'); return; }
+    if (JV_ACTIVE.includes(jv.state)) return;   // déjà en conversation
+    window.frhios.jarvis.cmd({ cmd: 'listen' });
+  },
+  'jarvis-btn': () => { window.frhios.jarvis.cmd({ cmd: JV_ACTIVE.includes(jv?.state) ? 'cancel' : 'listen' }); },
+  'jv-cancel': () => { window.frhios.jarvis.cmd({ cmd: 'cancel' }); jvEnroll = null; jarvisBubble(); },
+  'jv-send': () => {
+    const input = $('#jv-text');
+    const text = input?.value.trim();
+    if (!text) return;
+    input.value = '';
+    osk?.hide?.();
+    window.frhios.jarvis.cmd({ cmd: 'text', text });
+  },
+  'jv-check': () => { window.frhios.jarvis.cmd({ cmd: 'status', cloud: true }); toast('Vérification…'); },
+  'jv-enroll': () => { jvEnroll = { step: 0, total: 8, phase: 'silence' }; jarvisBubble(); window.frhios.jarvis.cmd({ cmd: 'enroll' }); },
+  'jv-retrain': () => { jvTrain = { step: 'début' }; render(); window.frhios.jarvis.cmd({ cmd: 'retrain' }); },
+  'jv-webtrain': () => { jvWeb = { n: 0, total: 0 }; render(); window.frhios.jarvis.cmd({ cmd: 'webtrain' }); },
+  'jv-learn': () => { jvTrain = { step: 'début', big: true }; render(); window.frhios.jarvis.cmd({ cmd: 'learn' }); },
+  'jv-train-big': () => { jvTrain = { step: 'début', big: true }; render(); window.frhios.jarvis.cmd({ cmd: 'retrain', big: true }); },
+  'jv-forget': (el) => { window.frhios.jarvis.cmd({ cmd: 'memory', op: 'delete', index: Number(el.dataset.index) }); },
+  'jv-forget-ask': () => { jvForgetAll = true; render(); },
+  'jv-fix': (el) => {
+    jvFixing = el.dataset.id;
+    render();
+    const inp = $('#jv-fix');
+    if (inp) { inp.focus(); inp.select(); }
+  },
+  'jv-fix-cancel': () => { jvFixing = null; render(); },
+  'jv-apply-ask': () => { jvApplyAsk = true; render(); },
+  'jv-apply-cancel': () => { jvApplyAsk = false; render(); },
+  'jv-history': () => { jvHistory = !jvHistory; jvApplyAsk = false; render(); },
+  'jv-apply': () => { jvApplyAsk = false; toast('Installation : l’interface redémarre…'); window.frhios.jarvis.cmd({ cmd: 'apply' }); },
+  'jv-fix-save': (el) => {
+    const text = ($('#jv-fix')?.value || '').trim();
+    if (text) {
+      window.frhios.jarvis.cmd({ cmd: 'correct', id: el.dataset.id, text });
+      toast('Merci ! Jarvis retient ce mot');
+    }
+    jvFixing = null;
+    render();
+  },
+  'jv-forget-cancel': () => { jvForgetAll = false; render(); },
+  'jv-forget-all': () => { jvForgetAll = false; window.frhios.jarvis.cmd({ cmd: 'memory', op: 'clear' }); },
   'open-bluetooth': () => { btForget = null; setView('bluetooth'); btRefresh(); },
   'bt-power': async () => { await window.frhios.bluetooth.power(!bt?.powered); btRefresh(); },
   'bt-scan': async () => {
@@ -1164,6 +1615,25 @@ function init() {
     new ResizeObserver(() => { if (view === 'app' && shownApp) { const r = appRect(); if (r) appsApi.setRect(r); } }).observe($('.view'));
   }
 
+  // Jarvis : état de l'assistant (bulle quand il écoute ou parle, page Réglages › Jarvis)
+  if (window.frhios?.jarvis) {
+    window.frhios.jarvis.onInfo((info) => {
+      const wasRunning = jv?.running;
+      jv = info;
+      if (info?.running && !wasRunning) jvAskLists();   // Jarvis (re)démarré : listes envoyées avant le chargement
+      renderJarvisBtn();
+      if (view === 'jarvis' && !document.activeElement?.matches?.('#jv-text')) render();
+    });
+    window.frhios.jarvis.onEvent(onJarvisEvent);
+    jvAskLists();
+    $('#btn-jarvis').innerHTML = icons.mic;
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' && ev.target.id === 'jv-text') ACTIONS['jv-send']();
+      if (ev.key === 'Enter' && ev.target.id === 'jv-fix') $('[data-action="jv-fix-save"]')?.click();
+    });
+    jvRefresh();
+  }
+
   // Bluetooth : l'état arrive du processus principal pendant une recherche ou après un appairage
   if (window.frhios?.bluetooth) {
     window.frhios.bluetooth.onState((st) => { bt = st; if (view === 'bluetooth') render(); });
@@ -1174,7 +1644,8 @@ function init() {
 
   // Réseau actuel : au démarrage puis toutes les 15 s (appareils liés à un réseau, voir networks.js)
   refreshNetwork();
-  setInterval(() => { refreshNetwork(); tagDevicesOnNetwork(); }, 15000);
+  setInterval(() => { refreshNetwork(); tagDevicesOnNetwork(); jvSendScope(); }, 15000);
+  setTimeout(jvSendScope, 5000);
 
   // Mises à jour : pastille sur « Réglages » quand une version est disponible
   window.frhios?.update?.onState?.((st) => {

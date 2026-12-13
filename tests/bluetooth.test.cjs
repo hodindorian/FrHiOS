@@ -42,3 +42,10 @@ test('sorties audio : la sortie Bluetooth est reconnue', () => {
   assert.deepEqual([...sinks], [['56', 'alsa_output.pci-0000_00_1f.3.hdmi-stereo'], ['62', 'bluez_output.F8_5C_7D_2F_07_96.1']]);
   assert.deepEqual([...sinks.values()].filter(isBtSink), ['bluez_output.F8_5C_7D_2F_07_96.1']);
 });
+
+test('sortie suivie automatiquement : Bluetooth seulement (pas un casque USB, ni la sortie HDMI)', () => {
+  const { isBtSink } = require('../electron/bluetooth.js');
+  assert.equal(isBtSink('bluez_output.90_7A_58_EB_A2_EF.1'), true);
+  assert.equal(isBtSink('alsa_output.usb-Logitech_G_series_G435_SE_Wireless_Gaming_Headset_202105190004-00.analog-stereo'), false);
+  assert.equal(isBtSink('alsa_output.pci-0000_00_1f.3.hdmi-stereo'), false);
+});
